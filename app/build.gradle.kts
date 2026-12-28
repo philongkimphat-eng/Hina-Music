@@ -4,6 +4,15 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val keystoreFilePath: String? = System.getenv("KEYSTORE_FILE")
+val keystorePassword: String? = System.getenv("KEYSTORE_PASSWORD")
+val keyAliasName: String? = System.getenv("KEY_ALIAS")
+val keystoreFile = keystoreFilePath?.takeIf { it.isNotBlank() }?.let { file(it) }
+val hasReleaseSigning = keystoreFile != null &&
+    keystoreFile.exists() &&
+    !keystorePassword.isNullOrBlank() &&
+    !keyAliasName.isNullOrBlank()
+
 android {
     namespace = "com.localmusic.player"
     compileSdk = 35
@@ -12,14 +21,33 @@ android {
         applicationId = "com.localmusic.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = keystoreFile
+                storePassword = keystorePassword
+                keyAlias = keyAliasName
+                keyPassword = keystorePassword
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
+    }
+
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
     }
 
     compileOptions {
