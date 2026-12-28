@@ -204,7 +204,7 @@ private fun LocalMusicApp() {
 
     // Bộ lọc & thông tin bổ sung (Tim, Tag, Theme, Tốc độ, Âm lượng)
     var favorites by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var tagsByTrack by remember { mutableStateOf>(emptyMap()) }
+    var tagsByTrack: Map<String, String> by remember { mutableStateOf(mapOf<String, String>()) }
     var activeFilter by remember { mutableStateOf(FILTER_ALL) }
     var sortOption by remember { mutableStateOf(TrackSortOption.RECENT) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
