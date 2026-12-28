@@ -1,2272 +1,987 @@
 package com.localmusic.player
 
-import android.Manifest
-import android.content.ComponentName
-import android.content.Context
-import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
-import android.os.Build
-import android.os.Bundle
-import android.widget.Toast
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.BarChart
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.FileDownload
-import androidx.compose.material.icons.rounded.FileUpload
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.Lyrics
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
-import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
-import androidx.media3.session.MediaController
-import androidx.media3.session.SessionToken
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.time.LocalDate
-import java.time.YearMonth
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
+import kotlin.math.abs
 
-private enum class AppTab(val label: String, val icon: ImageVector) {
-    LIBRARY("Thư viện", Icons.Rounded.LibraryMusic),
-    PLAYLISTS("Danh sách", Icons.Rounded.QueueMusic),
-    NOW_PLAYING("Đang phát", Icons.Rounded.GraphicEq),
-    RECAP("Recap", Icons.Rounded.BarChart)
-}
+data class LyricLine(
+    val timeMs: Long,
+    val text: String
+)
 
-private enum class PlayerPanelMode(val label: String, val icon: ImageVector) {
-    COVER("Bìa", Icons.Rounded.Image),
-    LYRICS("Lời", Icons.Rounded.Lyrics),
-    QUEUE("Hàng chờ", Icons.Rounded.QueueMusic)
-}
+data class EnrichOutcome(
+    val updated: Boolean,
+    val gotCover: Boolean,
+    val gotLyrics: Boolean,
+    val gotText: Boolean,
+    val debugHint: String = ""
+)
 
-class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Palette.Accent,
-                    onPrimary = Palette.Bg,
-                    background = Palette.Bg,
-                    surface = Palette.Surface,
-                    onBackground = Palette.TextPrimary,
-                    onSurface = Palette.TextPrimary
-                )
-            ) {
-                LocalMusicApp()
-            }
-        }
-    }
-}
+data class LinkMetadata(
+    val title: String,
+    val artist: String,
+    val coverBytes: ByteArray?,
+    val sourceName: String
+)
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun LocalMusicApp() {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val vault = remember { MusicVault(context) }
-    val playlistStore = remember { PlaylistStore(context) }
-    val stats = remember { ListeningStats(context) }
+private data class SearchPair(
+    val title: String,
+    val artist: String,
+    val extractedFromTitle: Boolean = false,
+    val titleOnly: Boolean = false
+)
 
-    var selectedTab by remember { mutableStateOf(AppTab.LIBRARY) }
-    var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
-    var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
-    var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
-    var isImporting by remember { mutableStateOf(false) }
-    var coverRefreshTick by remember { mutableIntStateOf(0) }
+private data class MetadataMatch(
+    val title: String,
+    val artist: String,
+    val artworkUrl: String?,
+    val coverFallbacks: List<String>,
+    val durationMs: Long,
+    val score: Int,
+    val fromExtractedPair: Boolean
+)
 
-    // Các hộp thoại quản lý bài hát & danh sách phát
-    var trackToDelete by remember { mutableStateOf<Track?>(null) }
-    var trackIdForEdit by remember { mutableStateOf<String?>(null) }
-    var isApplyingLink by remember { mutableStateOf(false) }
-    var trackForPlaylistPicker by remember { mutableStateOf<Track?>(null) }
-    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
-    var pendingTrackForNewPlaylist by remember { mutableStateOf<Track?>(null) }
-    var playlistToRename by remember { mutableStateOf<Playlist?>(null) }
-    var playlistToDelete by remember { mutableStateOf<Playlist?>(null) }
-    var playlistIdForTrackPicker by remember { mutableStateOf<String?>(null) }
+object MetadataFetcher {
+    private const val USER_AGENT = "LocalMusicAndroid/0.2.2 (https://github.com/localmusic)"
+    private const val UNKNOWN_ARTIST = "Không rõ nghệ sĩ"
+    private const val MAX_COVER_BYTES = 4 * 1024 * 1024
+    private const val MIN_VALID_SCORE = 30
+    private const val MIN_TITLE_ONLY_SCORE = 58
+    private const val TITLE_ONLY_MAX_DUR_DIFF_MS = 18_000L
+    private const val LYRIC_MAX_DUR_DIFF_MS = 15_000L
+    private const val MIN_YT_MAXRES_BYTES = 5_000
 
-    // Trạng thái tự động tìm bìa / tên / lời
-    var enrichJob by remember { mutableStateOf<Job?>(null) }
-    var enrichDone by remember { mutableIntStateOf(0) }
-    var enrichTotal by remember { mutableIntStateOf(0) }
-    var isEnriching by remember { mutableStateOf(false) }
+    private val dashNormalizeRegex = Regex("""\s*[–—−－‐‑‒]\s*""")
+    private val cjkRegex = Regex("""[\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF]""")
+    private val junkBracketRegex = Regex(
+        """\s*[\(\[（［【](?:official|lyric|lyrics|mv|m/v|music\s*video|audio|visualizer|video|hd|hq|4k|320\s?kbps|128\s?kbps|flac|mp3|vietsub|engsub|karaoke|tv\s*size|full|original|歌ってみた|公式|高音質|歌詞|中文字幕|out\s+on\s+[^\)\]）］】]*|out\s+now[^\)\]）］】]*|available\s+on\s+[^\)\]）］】]*|stream\s+on\s+[^\)\]）］】]*|free\s+download[^\)\]）］】]*|no\s+copyright[^\)\]）］】]*|copyright\s+free[^\)\]）］】]*|ncs\s+release[^\)\]）］】]*)[^\)\]）］】]*[\)\]）］】]""",
+        RegexOption.IGNORE_CASE
+    )
+    private val anyBracketRegex = Regex("""\s*[\(\[（［【「『][^\)\]）］】」』\(\[（［【「『]*[\)\]）］】」』]""")
+    private val trailingOpenBracketRegex = Regex("""[\(\[（［【「『].*$""")
+    private val bracketCharsOnlyRegex = Regex("""[\(\[（［【「『\)\]）］】」』]""")
+    private val variantNoiseRegex = Regex(
+        """\b(?:karaoke|instrumental|inst|off\s*vocal|music\s*box|orgel|piano|acoustic|guitar\s*cover|cover|nightcore|slowed|sped\s*up|8[\s-]?bit|chiptune|ringtone|tv\s*size|game\s*size|short\s*ver|remix)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val junkPrefixRegex = Regex(
+        """^\s*(?:y2mate\.com\s*[-_]\s*|ytmp3[^\s]*\s*[-_]\s*|snaptik[^\s]*\s*[-_]\s*)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val trackNumberPrefixRegex = Regex("""^\s*\d{1,3}\s*[\.\-_]\s*""")
+    private val titleSplitPipeRegex = Regex("""\s*[|｜／]\s*|\s+/\s+""")
+    private val featSuffixRegex = Regex(
+        """\s+(?:feat\.?|ft\.?|featuring)\s+.*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val artistSplitRegex = Regex(
+        """\s*(?:/|／|,|&|×|\s+feat\.?\s+|\s+ft\.?\s+|\s+featuring\s+)\s*""",
+        RegexOption.IGNORE_CASE
+    )
+    private val artistNoiseRegex = Regex(
+        """\b(?:official|channel|ch\.?|topic|vevo|music\s*channel|records)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val multiSpaceRegex = Regex("""\s{2,}""")
+    private val nonWordRegex = Regex("""[^\p{L}\p{N}\s]+""")
+    private val artworkSizeRegex = Regex("""\d+x\d+bb""")
+    private val lrcTimestampRegex = Regex("""\[(\d{1,2}):(\d{2})(?:[\.:](\d{1,3}))?]""")
+    private val youtubeIdRegex = Regex(
+        """(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})""",
+        RegexOption.IGNORE_CASE
+    )
+    private val topicSuffixRegex = Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE)
+    private val soundcloudByRegex = Regex("""\s+by\s+(.+)$""", RegexOption.IGNORE_CASE)
 
-    // Trạng thái trình phát & hàng chờ động
-    var controller by remember { mutableStateOf<MediaController?>(null) }
-    var currentMediaId by remember { mutableStateOf<String?>(null) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var positionMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember { mutableLongStateOf(0L) }
-    var isDraggingSlider by remember { mutableStateOf(false) }
-    var sliderDragValue by remember { mutableFloatStateOf(0f) }
-
-    val queueItems by MusicPlaybackService.queueItems.collectAsState()
-    val currentQueueIndex by MusicPlaybackService.currentQueueIndex.collectAsState()
-    val shuffleEnabled by MusicPlaybackService.customShuffleEnabled.collectAsState()
-    val repeatMode by MusicPlaybackService.repeatModeState.collectAsState()
-    val sleepTimerEndEpochMs by MusicPlaybackService.sleepTimerEndEpochMs.collectAsState()
-    val stopAfterCurrentTrack by MusicPlaybackService.stopAfterCurrentTrack.collectAsState()
-    val statsVersion by MusicPlaybackService.statsVersion.collectAsState()
-
-    // Trạng thái màn hình Đang phát
-    var playerPanelMode by remember { mutableStateOf(PlayerPanelMode.COVER) }
-    var currentLyricsRaw by remember { mutableStateOf<String?>(null) }
-    var showSleepDialog by remember { mutableStateOf(false) }
-    var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-
-    // Trạng thái BXH & Recap
-    var statsPeriod by remember { mutableStateOf(StatsPeriod.MONTH) }
-    var selectedMonth by remember { mutableStateOf(YearMonth.now()) }
-    var selectedYear by remember { mutableIntStateOf(LocalDate.now().year) }
-    var localStatsTick by remember { mutableIntStateOf(0) }
-    var isExportingRecap by remember { mutableStateOf(false) }
-    var recapSummary by remember {
-        mutableStateOf(
-            RecapSummary(
-                periodTitle = "Tháng hiện tại",
-                totalValidPlays = 0,
-                totalListenedMs = 0L,
-                uniqueTracks = 0,
-                longestStreakDays = 0,
-                peakHour = null,
-                peakHourLabel = "Chưa có dữ liệu",
-                topTracks = emptyList(),
-                topArtists = emptyList()
-            )
-        )
+    fun needsEnrich(track: Track, coverExists: Boolean, lyricsExists: Boolean): Boolean {
+        val artistMissing = track.artist.isBlank() ||
+            track.artist.equals(UNKNOWN_ARTIST, ignoreCase = true)
+        return artistMissing ||
+            !coverExists ||
+            !lyricsExists ||
+            titleLooksDirty(track.title) ||
+            artistLooksLikeChannel(track.artist)
     }
 
-    val notificationLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { }
+    fun parseLrc(raw: String): List<LyricLine> {
+        if (raw.isBlank()) return emptyList()
+        val lines = mutableListOf<LyricLine>()
+        for (rawLine in raw.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            val matches = lrcTimestampRegex.findAll(line).toList()
+            if (matches.isEmpty()) continue
+            val text = line.substring(matches.last().range.last + 1).trim()
+            if (text.isEmpty()) continue
 
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-        val (loadedTracks, loadedPlaylists) = withContext(Dispatchers.IO) {
-            vault.loadTracks() to playlistStore.loadPlaylists()
-        }
-        tracks = loadedTracks
-        playlists = loadedPlaylists
-    }
-
-    fun startEnrichBatch(targets: List<Track>, forceRefresh: Boolean) {
-        if (targets.isEmpty()) {
-            Toast.makeText(context, "Không có bài nào cần cập nhật", Toast.LENGTH_SHORT).show()
-            return
-        }
-        enrichJob?.cancel()
-        enrichJob = scope.launch {
-            isEnriching = true
-            enrichDone = 0
-            enrichTotal = targets.size
-            var updatedCount = 0
-            var lastHint = ""
-
-            try {
-                for (item in targets) {
-                    val outcome = MetadataFetcher.enrichTrack(vault, item, forceRefresh)
-                    if (outcome.debugHint.isNotBlank()) lastHint = outcome.debugHint
-                    enrichDone += 1
-                    if (outcome.updated) {
-                        updatedCount += 1
-                        val freshTracks = withContext(Dispatchers.IO) { vault.loadTracks() }
-                        tracks = freshTracks
-                        coverRefreshTick += 1
-                        freshTracks.firstOrNull { it.id == item.id }?.let { updatedTrack ->
-                            MusicPlaybackService.updateTrackInQueue(updatedTrack.toMediaItem(vault))
-                        }
-                    }
-                    if (targets.size > 1) delay(250L)
+            for (match in matches) {
+                val min = match.groupValues[1].toLongOrNull() ?: continue
+                val sec = match.groupValues[2].toLongOrNull() ?: continue
+                val fracRaw = match.groupValues[3]
+                val fracMs = when (fracRaw.length) {
+                    1 -> (fracRaw.toLongOrNull() ?: 0L) * 100L
+                    2 -> (fracRaw.toLongOrNull() ?: 0L) * 10L
+                    3 -> fracRaw.toLongOrNull() ?: 0L
+                    else -> 0L
                 }
-                val msg = when {
-                    updatedCount > 0 -> "Đã cập nhật bìa/tên/lời cho $updatedCount/${targets.size} bài"
-                    targets.size == 1 && lastHint.isNotBlank() -> lastHint
-                    else -> "Chưa khớp — mở ⋮ → Sửa / dán link YT-SC"
-                }
-                Toast.makeText(
-                    context,
-                    msg,
-                    if (targets.size == 1 && updatedCount == 0) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
-                ).show()
-            } finally {
-                isEnriching = false
-                enrichJob = null
+                val timeMs = min * 60_000L + sec * 1_000L + fracMs
+                lines.add(LyricLine(timeMs = timeMs, text = text))
             }
         }
+        return lines.sortedBy { it.timeMs }
     }
 
-    val importLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        scope.launch {
-            isImporting = true
-            val previousIds = tracks.map { it.id }.toSet()
-            val (count, updated) = withContext(Dispatchers.IO) { vault.importUris(uris) }
-            tracks = updated
-            isImporting = false
+    suspend fun enrichTrack(
+        vault: MusicVault,
+        track: Track,
+        forceRefresh: Boolean = false
+    ): EnrichOutcome = withContext(Dispatchers.IO) {
+        val artistMissing = track.artist.isBlank() ||
+            track.artist.equals(UNKNOWN_ARTIST, ignoreCase = true)
+        val coverMissing = vault.coverFile(track)?.exists() != true
+        val lyricsMissing = vault.lyricsFile(track)?.exists() != true
+        val dirtyTitle = titleLooksDirty(track.title)
+        val noisyArtist = artistLooksLikeChannel(track.artist)
 
-            if (count > 0) {
-                Toast.makeText(
-                    context,
-                    "Đã nạp $count bài vào két — đang tự tìm bìa & lời...",
-                    Toast.LENGTH_SHORT
-                ).show()
-                val newlyImported = updated.filter { it.id !in previousIds }
-                if (newlyImported.isNotEmpty()) {
-                    startEnrichBatch(newlyImported, forceRefresh = false)
-                }
-            } else {
-                Toast.makeText(context, "Không thể nạp file đã chọn", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    val coverPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri ->
-        val targetId = trackIdForEdit ?: return@rememberLauncherForActivityResult
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val bytes = withContext(Dispatchers.IO) { readCompressedCoverBytes(context, uri) }
-            if (bytes == null) {
-                Toast.makeText(context, "Không thể đọc ảnh đã chọn", Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            val updatedList = withContext(Dispatchers.IO) {
-                vault.updateTrackMetadata(trackId = targetId, coverBytes = bytes)
-            }
-            tracks = updatedList
-            coverRefreshTick += 1
-            updatedList.firstOrNull { it.id == targetId }?.let { updatedTrack ->
-                MusicPlaybackService.updateTrackInQueue(updatedTrack.toMediaItem(vault))
-            }
-            Toast.makeText(context, "Đã cập nhật ảnh bìa mới", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    val exportBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val json = stats.exportBackupJson()
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(json.toByteArray(Charsets.UTF_8))
-                    } ?: error("Không thể mở file để ghi")
-                }
-            }
-            if (result.isSuccess) {
-                Toast.makeText(context, "Đã sao lưu lịch sử nghe JSON", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(context, "Lỗi khi sao lưu dữ liệu", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    val importBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val raw = context.contentResolver.openInputStream(uri)
-                        ?.bufferedReader(Charsets.UTF_8)
-                        ?.use { it.readText() } ?: error("Không thể đọc file backup")
-                    stats.importBackupJson(raw)
-                }
-            }
-            result.onSuccess { added ->
-                localStatsTick += 1
-                Toast.makeText(
-                    context,
-                    if (added > 0) "Đã khôi phục thêm $added lượt nghe" else "Không có lượt nghe mới nào",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }.onFailure {
-                Toast.makeText(context, "File backup JSON không hợp lệ", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    DisposableEffect(context) {
-        val sessionToken = SessionToken(
-            context,
-            ComponentName(context, MusicPlaybackService::class.java)
-        )
-        val controllerFuture = MediaController.Builder(context, sessionToken).buildAsync()
-        var activeController: MediaController? = null
-
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
-            }
-
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                currentMediaId = mediaItem?.mediaId
-                val mc = activeController
-                positionMs = (mc?.currentPosition ?: 0L).coerceAtLeast(0L)
-                durationMs = (mc?.duration ?: 0L).coerceAtLeast(0L)
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                val dur = activeController?.duration ?: 0L
-                if (dur > 0L) durationMs = dur
-            }
+        if (!forceRefresh && !artistMissing && !coverMissing && !lyricsMissing && !dirtyTitle && !noisyArtist) {
+            return@withContext EnrichOutcome(false, false, false, false)
         }
 
-        controllerFuture.addListener({
-            runCatching { controllerFuture.get() }.onSuccess { mc ->
-                activeController = mc
-                controller = mc
-                mc.addListener(listener)
-                isPlaying = mc.isPlaying
-                currentMediaId = mc.currentMediaItem?.mediaId
-                positionMs = mc.currentPosition.coerceAtLeast(0L)
-                durationMs = mc.duration.coerceAtLeast(0L)
-            }
-        }, ContextCompat.getMainExecutor(context))
+        val allowVariants = variantNoiseRegex.containsMatchIn(track.title)
+        val searchPairs = buildSearchPairs(track.title, track.artist, artistMissing)
+        val needMeta = forceRefresh || artistMissing || coverMissing || dirtyTitle || noisyArtist
 
-        onDispose {
-            activeController?.removeListener(listener)
-            MediaController.releaseFuture(controllerFuture)
-            controller = null
-        }
-    }
-
-    LaunchedEffect(queueItems, currentQueueIndex) {
-        if (currentQueueIndex in queueItems.indices) {
-            currentMediaId = queueItems[currentQueueIndex].mediaId
-        } else if (queueItems.isEmpty() && controller?.mediaItemCount == 0) {
-            currentMediaId = null
-            isPlaying = false
-            positionMs = 0L
-            durationMs = 0L
-        }
-    }
-
-    LaunchedEffect(controller, isPlaying, isDraggingSlider) {
-        val mc = controller ?: return@LaunchedEffect
-        while (true) {
-            if (!isDraggingSlider) {
-                positionMs = mc.currentPosition.coerceAtLeast(0L)
-                val dur = mc.duration
-                if (dur > 0L) durationMs = dur
-            }
-            delay(400L)
-        }
-    }
-
-    LaunchedEffect(sleepTimerEndEpochMs) {
-        if (sleepTimerEndEpochMs <= 0L) return@LaunchedEffect
-        while (sleepTimerEndEpochMs > System.currentTimeMillis()) {
-            nowEpochMs = System.currentTimeMillis()
-            delay(1_000L)
-        }
-        nowEpochMs = System.currentTimeMillis()
-    }
-
-    val currentTrack = remember(tracks, currentMediaId) {
-        tracks.firstOrNull { it.id == currentMediaId }
-    }
-
-    LaunchedEffect(currentTrack?.id, currentTrack?.lyricsFileName, coverRefreshTick) {
-        currentLyricsRaw = currentTrack?.let { tr ->
-            withContext(Dispatchers.IO) { vault.loadLyrics(tr) }
-        }
-    }
-
-    LaunchedEffect(selectedTab, statsVersion, localStatsTick, statsPeriod, selectedMonth, selectedYear, tracks) {
-        recapSummary = withContext(Dispatchers.IO) {
-            stats.buildRecap(
-                period = statsPeriod,
-                vaultTracks = tracks,
-                selectedMonth = selectedMonth,
-                selectedYear = selectedYear
-            )
-        }
-    }
-
-    val totalVaultBytes = remember(tracks) { tracks.sumOf { it.sizeBytes } }
-    val filteredTracks = remember(tracks, searchQuery) {
-        val q = searchQuery.trim()
-        if (q.isEmpty()) tracks
-        else tracks.filter {
-            it.title.contains(q, ignoreCase = true) ||
-                it.artist.contains(q, ignoreCase = true)
-        }
-    }
-
-    fun ensurePlayerReady(): Boolean {
-        if (controller == null) {
-            Toast.makeText(context, "Trình phát đang khởi động, thử lại sau 1 giây", Toast.LENGTH_SHORT).show()
-            return false
-        }
-        return true
-    }
-
-    fun playTrackList(
-        list: List<Track>,
-        startIndex: Int,
-        shuffleOverride: Boolean? = null,
-        openPlayer: Boolean = false
-    ) {
-        if (list.isEmpty() || !ensurePlayerReady()) return
-        val safeIdx = startIndex.coerceIn(0, list.lastIndex)
-        MusicPlaybackService.playTracks(
-            items = list.map { it.toMediaItem(vault) },
-            startIndex = safeIdx,
-            shuffleOverride = shuffleOverride
-        )
-        currentMediaId = list[safeIdx].id
-        if (openPlayer) selectedTab = AppTab.NOW_PLAYING
-    }
-
-    fun enqueuePlayNext(track: Track) {
-        if (!ensurePlayerReady()) return
-        MusicPlaybackService.playNext(track.toMediaItem(vault))
-        Toast.makeText(context, "Sẽ phát tiếp theo: ${track.title}", Toast.LENGTH_SHORT).show()
-    }
-
-    fun enqueueAddToQueue(track: Track) {
-        if (!ensurePlayerReady()) return
-        MusicPlaybackService.addToQueue(track.toMediaItem(vault))
-        Toast.makeText(context, "Đã thêm vào cuối hàng chờ", Toast.LENGTH_SHORT).show()
-    }
-
-    fun confirmDeleteTrack(track: Track) {
-        scope.launch {
-            val (updatedTracks, updatedPlaylists) = withContext(Dispatchers.IO) {
-                vault.deleteTrack(track.id) to playlistStore.removeTrackFromAll(track.id)
-            }
-            tracks = updatedTracks
-            playlists = updatedPlaylists
-            MusicPlaybackService.removeTrackById(track.id)
-            Toast.makeText(context, "Đã xóa khỏi két app", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    val remainingSleepSec = ((sleepTimerEndEpochMs - nowEpochMs) / 1000L).coerceAtLeast(0L)
-    val sleepBadgeText = when {
-        stopAfterCurrentTrack -> "Tắt sau bài này"
-        sleepTimerEndEpochMs > nowEpochMs -> "Tắt sau ${formatClockTime(remainingSleepSec * 1000L)}"
-        else -> null
-    }
-
-    Scaffold(
-        containerColor = Palette.Bg,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Palette.Surface),
-                title = {
-                    Column {
-                        Text(
-                            text = when (selectedTab) {
-                                AppTab.LIBRARY -> "LocalMusic"
-                                AppTab.PLAYLISTS -> "Danh sách phát"
-                                AppTab.NOW_PLAYING -> "Đang phát"
-                                AppTab.RECAP -> "BXH & Recap"
-                            },
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp,
-                            color = Palette.TextPrimary
-                        )
-                        val subtitle = when (selectedTab) {
-                            AppTab.LIBRARY -> "${tracks.size} bài • ${formatBytesText(totalVaultBytes)} trong két kín"
-                            AppTab.PLAYLISTS -> "${playlists.size} danh sách tự tạo"
-                            AppTab.NOW_PLAYING -> sleepBadgeText ?: if (shuffleEnabled) {
-                                "Trộn ngẫu nhiên không lặp"
-                            } else {
-                                "Phát nền sạch quảng cáo"
-                            }
-                            AppTab.RECAP -> recapSummary.periodTitle
-                        }
-                        Text(text = subtitle, fontSize = 12.sp, color = Palette.TextMuted)
-                    }
-                },
-                actions = {
-                    when (selectedTab) {
-                        AppTab.LIBRARY -> {
-                            IconButton(
-                                enabled = !isEnriching && tracks.isNotEmpty(),
-                                onClick = {
-                                    val targets = tracks.filter { tr ->
-                                        MetadataFetcher.needsEnrich(
-                                            track = tr,
-                                            coverExists = vault.coverFile(tr)?.exists() == true,
-                                            lyricsExists = vault.lyricsFile(tr)?.exists() == true
-                                        )
-                                    }
-                                    startEnrichBatch(targets, forceRefresh = false)
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = "Tự điền bìa và lời cho các bài thiếu",
-                                    tint = if (isEnriching || tracks.isEmpty()) Palette.TextMuted else Palette.Accent
-                                )
-                            }
-                        }
-                        AppTab.NOW_PLAYING -> {
-                            IconButton(
-                                onClick = {
-                                    if (ensurePlayerReady()) {
-                                        showSleepDialog = true
-                                    }
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Bedtime,
-                                    contentDescription = "Hẹn giờ tắt",
-                                    tint = if (sleepBadgeText != null) Palette.Accent else Palette.TextPrimary
-                                )
-                            }
-                        }
-                        AppTab.PLAYLISTS, AppTab.RECAP -> Unit
-                    }
-                }
-            )
-        },
-        floatingActionButton = {
-            when {
-                selectedTab == AppTab.LIBRARY -> {
-                    FloatingActionButton(
-                        onClick = { importLauncher.launch(arrayOf("audio/*")) },
-                        containerColor = Palette.Accent,
-                        contentColor = Palette.Bg
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = "Nạp nhạc vào két")
-                    }
-                }
-                selectedTab == AppTab.PLAYLISTS && selectedPlaylistId == null -> {
-                    FloatingActionButton(
-                        onClick = {
-                            pendingTrackForNewPlaylist = null
-                            showCreatePlaylistDialog = true
-                        },
-                        containerColor = Palette.Accent,
-                        contentColor = Palette.Bg
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = "Tạo danh sách mới")
-                    }
-                }
-            }
-        },
-        bottomBar = {
-            Column {
-                if (selectedTab != AppTab.NOW_PLAYING && currentTrack != null) {
-                    MiniPlayerBar(
-                        track = currentTrack,
-                        vault = vault,
-                        coverTick = coverRefreshTick,
-                        isPlaying = isPlaying,
-                        onOpen = { selectedTab = AppTab.NOW_PLAYING },
-                        onTogglePlay = {
-                            val mc = controller ?: return@MiniPlayerBar
-                            if (mc.isPlaying) mc.pause() else mc.play()
-                        },
-                        onNext = { controller?.seekToNextMediaItem() }
-                    )
-                }
-                NavigationBar(containerColor = Palette.Surface) {
-                    AppTab.entries.forEach { tab ->
-                        val active = selectedTab == tab
-                        NavigationBarItem(
-                            selected = active,
-                            onClick = { selectedTab = tab },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label, fontSize = 11.sp, maxLines = 1) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Palette.Bg,
-                                selectedTextColor = Palette.Accent,
-                                indicatorColor = Palette.Accent,
-                                unselectedIconColor = Palette.TextMuted,
-                                unselectedTextColor = Palette.TextMuted
-                            )
-                        )
-                    }
-                }
-            }
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            when (selectedTab) {
-                AppTab.LIBRARY -> LibraryTabContent(
-                    tracks = tracks,
-                    filteredTracks = filteredTracks,
-                    vault = vault,
-                    searchQuery = searchQuery,
-                    onSearchChange = { searchQuery = it },
-                    currentMediaId = currentMediaId,
-                    isImporting = isImporting,
-                    isEnriching = isEnriching,
-                    enrichDone = enrichDone,
-                    enrichTotal = enrichTotal,
-                    coverTick = coverRefreshTick,
-                    onCancelEnrich = { enrichJob?.cancel() },
-                    onImportClick = { importLauncher.launch(arrayOf("audio/*")) },
-                    onPlayAll = { shuffle ->
-                        val source = if (searchQuery.isNotBlank()) filteredTracks else tracks
-                        val startIdx = if (shuffle && source.size > 1) {
-                            (source.indices).random()
-                        } else {
-                            0
-                        }
-                        playTrackList(source, startIdx, shuffleOverride = shuffle)
-                    },
-                    onPlayTrack = { track ->
-                        val fullIndex = tracks.indexOfFirst { it.id == track.id }
-                        if (fullIndex >= 0) playTrackList(tracks, fullIndex, shuffleOverride = null)
-                    },
-                    onPlayNext = { enqueuePlayNext(it) },
-                    onAddToQueue = { enqueueAddToQueue(it) },
-                    onAddToPlaylist = { trackForPlaylistPicker = it },
-                    onEditTrack = { trackIdForEdit = it.id },
-                    onRefreshTrack = { startEnrichBatch(listOf(it), forceRefresh = true) },
-                    onDeleteTrack = { trackToDelete = it }
-                )
-
-                AppTab.PLAYLISTS -> PlaylistsTabContent(
-                    playlists = playlists,
-                    selectedPlaylistId = selectedPlaylistId,
-                    vaultTracks = tracks,
-                    vault = vault,
-                    coverTick = coverRefreshTick,
-                    currentMediaId = currentMediaId,
-                    onSelectPlaylist = { selectedPlaylistId = it },
-                    onCreatePlaylistClick = {
-                        pendingTrackForNewPlaylist = null
-                        showCreatePlaylistDialog = true
-                    },
-                    onRenamePlaylistClick = { playlistToRename = it },
-                    onDeletePlaylistClick = { playlistToDelete = it },
-                    onAddTracksClick = { playlistIdForTrackPicker = it.id },
-                    onPlayPlaylist = { pl, startIdx, shuffleOverride ->
-                        val byId = tracks.associateBy { it.id }
-                        val resolved = pl.trackIds.mapNotNull { byId[it] }
-                        if (resolved.isNotEmpty()) {
-                            val chosenStart = if (shuffleOverride == true && resolved.size > 1) {
-                                (resolved.indices).random()
-                            } else {
-                                startIdx.coerceIn(0, resolved.lastIndex)
-                            }
-                            playTrackList(resolved, chosenStart, shuffleOverride = shuffleOverride)
-                        } else {
-                            Toast.makeText(context, "Danh sách đang trống", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    onMoveTrackInPlaylist = { plId, fromIdx, toIdx ->
-                        scope.launch {
-                            playlists = withContext(Dispatchers.IO) {
-                                playlistStore.moveTrack(plId, fromIdx, toIdx)
-                            }
-                        }
-                    },
-                    onRemoveTrackFromPlaylist = { plId, trackId ->
-                        scope.launch {
-                            playlists = withContext(Dispatchers.IO) {
-                                playlistStore.removeTrack(plId, trackId)
-                            }
-                        }
-                    },
-                    onPlayNext = { enqueuePlayNext(it) },
-                    onAddToQueue = { enqueueAddToQueue(it) }
-                )
-
-                AppTab.NOW_PLAYING -> NowPlayingTabContent(
-                    track = currentTrack,
-                    vault = vault,
-                    vaultTracks = tracks,
-                    coverTick = coverRefreshTick,
-                    lyricsRaw = currentLyricsRaw,
-                    panelMode = playerPanelMode,
-                    onChangePanelMode = { playerPanelMode = it },
-                    queueItems = queueItems,
-                    currentQueueIndex = currentQueueIndex,
-                    isPlaying = isPlaying,
-                    shuffleEnabled = shuffleEnabled,
-                    repeatMode = repeatMode,
-                    positionMs = positionMs,
-                    durationMs = durationMs,
-                    isDraggingSlider = isDraggingSlider,
-                    sliderDragValue = sliderDragValue,
-                    sleepBadgeText = sleepBadgeText,
-                    isEnriching = isEnriching,
-                    onDragStartOrChange = {
-                        isDraggingSlider = true
-                        sliderDragValue = it
-                    },
-                    onDragFinish = {
-                        val target = sliderDragValue.toLong()
-                        controller?.seekTo(target)
-                        positionMs = target
-                        isDraggingSlider = false
-                    },
-                    onSeekTo = { targetMs ->
-                        controller?.seekTo(targetMs)
-                        positionMs = targetMs
-                    },
-                    onTogglePlay = {
-                        val mc = controller ?: return@NowPlayingTabContent
-                        if (mc.isPlaying) mc.pause() else mc.play()
-                    },
-                    onPrev = { controller?.seekToPreviousMediaItem() },
-                    onNext = { controller?.seekToNextMediaItem() },
-                    onToggleShuffle = { MusicPlaybackService.toggleCustomShuffle() },
-                    onCycleRepeat = { MusicPlaybackService.cycleRepeatMode() },
-                    onJumpToQueueIndex = { MusicPlaybackService.jumpToQueueIndex(it) },
-                    onMoveQueueItem = { from, to -> MusicPlaybackService.moveQueueItem(from, to) },
-                    onRemoveQueueItem = { MusicPlaybackService.removeQueueItem(it) },
-                    onClearUpcomingQueue = { MusicPlaybackService.clearUpcomingQueue() },
-                    onRefreshMetadata = {
-                        currentTrack?.let { startEnrichBatch(listOf(it), forceRefresh = true) }
-                    },
-                    onEditCurrentTrack = {
-                        currentTrack?.let { trackIdForEdit = it.id }
-                    },
-                    onOpenSleepTimer = { showSleepDialog = true },
-                    onGoToLibrary = { selectedTab = AppTab.LIBRARY }
-                )
-
-                AppTab.RECAP -> RecapTabContent(
-                    recap = recapSummary,
-                    vault = vault,
-                    vaultTracks = tracks,
-                    coverTick = coverRefreshTick,
-                    statsPeriod = statsPeriod,
-                    selectedMonth = selectedMonth,
-                    selectedYear = selectedYear,
-                    isExporting = isExportingRecap,
-                    onSelectPeriod = { statsPeriod = it },
-                    onChangeMonth = { delta ->
-                        val next = selectedMonth.plusMonths(delta.toLong())
-                        if (next <= YearMonth.now()) selectedMonth = next
-                    },
-                    onChangeYear = { delta ->
-                        val next = selectedYear + delta
-                        if (next <= LocalDate.now().year) selectedYear = next
-                    },
-                    onExportCard = {
-                        scope.launch {
-                            isExportingRecap = true
-                            val result = withContext(Dispatchers.IO) {
-                                RecapCardExporter.exportToGallery(context, recapSummary, vault)
-                            }
-                            isExportingRecap = false
-                            result.onSuccess { info ->
-                                Toast.makeText(
-                                    context,
-                                    "Đã lưu ảnh Recap tại ${info.displayPath}",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }.onFailure {
-                                Toast.makeText(context, "Không thể xuất ảnh Recap", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    onBackupJson = {
-                        val name = "localmusic_backup_${LocalDate.now()}.json"
-                        exportBackupLauncher.launch(name)
-                    },
-                    onRestoreJson = {
-                        importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                    },
-                    onPlayStatTrack = { stat ->
-                        val idx = tracks.indexOfFirst { it.id == stat.trackId }
-                        if (idx >= 0) {
-                            playTrackList(tracks, idx, shuffleOverride = null, openPlayer = true)
-                        } else {
-                            Toast.makeText(context, "Bài này đã bị xóa khỏi két", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                )
-            }
-        }
-    }
-
-    // ---------- Các hộp thoại (Dialogs) ----------
-
-    trackToDelete?.let { pending ->
-        AlertDialog(
-            onDismissRequest = { trackToDelete = null },
-            containerColor = Palette.Surface,
-            title = { Text("Xóa khỏi két?", color = Palette.TextPrimary) },
-            text = {
-                Text(
-                    "Bài \"${pending.title}\" sẽ bị xóa khỏi bộ nhớ riêng của app và mọi danh sách phát. Lịch sử Recap các tháng cũ vẫn được giữ lại.",
-                    color = Palette.TextMuted
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        trackToDelete = null
-                        confirmDeleteTrack(pending)
-                    }
-                ) { Text("Xóa", color = Palette.Danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { trackToDelete = null }) {
-                    Text("Hủy", color = Palette.TextPrimary)
-                }
-            }
-        )
-    }
-
-    trackIdForEdit?.let { editId ->
-        val editTrack = tracks.firstOrNull { it.id == editId }
-        if (editTrack != null) {
-            TrackEditDialog(
-                track = editTrack,
-                vault = vault,
-                coverTick = coverRefreshTick,
-                isApplyingLink = isApplyingLink,
-                onDismiss = {
-                    if (!isApplyingLink) trackIdForEdit = null
-                },
-                onSaveText = { newTitle, newArtist ->
-                    scope.launch {
-                        val updated = withContext(Dispatchers.IO) {
-                            vault.updateTrackMetadata(
-                                trackId = editTrack.id,
-                                newTitle = newTitle,
-                                newArtist = newArtist
-                            )
-                        }
-                        tracks = updated
-                        updated.firstOrNull { it.id == editTrack.id }?.let { fresh ->
-                            MusicPlaybackService.updateTrackInQueue(fresh.toMediaItem(vault))
-                        }
-                        trackIdForEdit = null
-                        Toast.makeText(context, "Đã lưu thông tin bài hát", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onPickCoverImage = {
-                    coverPickerLauncher.launch("image/*")
-                },
-                onApplyLink = { rawUrl ->
-                    scope.launch {
-                        isApplyingLink = true
-                        val result = MetadataFetcher.applyLinkMetadata(vault, editTrack, rawUrl)
-                        isApplyingLink = false
-                        result.onSuccess { meta ->
-                            val updated = withContext(Dispatchers.IO) { vault.loadTracks() }
-                            tracks = updated
-                            coverRefreshTick += 1
-                            updated.firstOrNull { it.id == editTrack.id }?.let { fresh ->
-                                MusicPlaybackService.updateTrackInQueue(fresh.toMediaItem(vault))
-                            }
-                            Toast.makeText(
-                                context,
-                                "Đã lấy tên & ảnh bìa từ ${meta.sourceName}",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            trackIdForEdit = null
-                        }.onFailure { err ->
-                            Toast.makeText(
-                                context,
-                                err.message ?: "Không lấy được thông tin từ link",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    }
-                }
-            )
-        } else {
-            trackIdForEdit = null
-        }
-    }
-
-    trackForPlaylistPicker?.let { pickedTrack ->
-        AddToPlaylistDialog(
-            track = pickedTrack,
-            playlists = playlists,
-            onDismiss = { trackForPlaylistPicker = null },
-            onTogglePlaylist = { plId ->
-                scope.launch {
-                    val (added, updated) = withContext(Dispatchers.IO) {
-                        playlistStore.toggleTrack(plId, pickedTrack.id)
-                    }
-                    playlists = updated
-                    Toast.makeText(
-                        context,
-                        if (added) "Đã thêm vào danh sách" else "Đã gỡ khỏi danh sách",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            },
-            onCreateNewWithTrack = {
-                pendingTrackForNewPlaylist = pickedTrack
-                trackForPlaylistPicker = null
-                showCreatePlaylistDialog = true
-            }
-        )
-    }
-
-    if (showCreatePlaylistDialog) {
-        CreateRenamePlaylistDialog(
-            dialogTitle = "Tạo danh sách phát mới",
-            confirmLabel = "Tạo",
-            initialName = "",
-            onDismiss = {
-                showCreatePlaylistDialog = false
-                pendingTrackForNewPlaylist = null
-            },
-            onConfirm = { name ->
-                val initialIds = listOfNotNull(pendingTrackForNewPlaylist?.id)
-                scope.launch {
-                    playlists = withContext(Dispatchers.IO) {
-                        playlistStore.createPlaylist(name, initialIds)
-                    }
-                    showCreatePlaylistDialog = false
-                    pendingTrackForNewPlaylist = null
-                    Toast.makeText(
-                        context,
-                        if (initialIds.isNotEmpty()) "Đã tạo \"$name\" & thêm bài" else "Đã tạo \"$name\"",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-        )
-    }
-
-    playlistToRename?.let { targetPl ->
-        CreateRenamePlaylistDialog(
-            dialogTitle = "Đổi tên danh sách phát",
-            confirmLabel = "Lưu",
-            initialName = targetPl.name,
-            onDismiss = { playlistToRename = null },
-            onConfirm = { newName ->
-                scope.launch {
-                    playlists = withContext(Dispatchers.IO) {
-                        playlistStore.renamePlaylist(targetPl.id, newName)
-                    }
-                    playlistToRename = null
-                }
-            }
-        )
-    }
-
-    playlistToDelete?.let { targetPl ->
-        AlertDialog(
-            onDismissRequest = { playlistToDelete = null },
-            containerColor = Palette.Surface,
-            title = { Text("Xóa danh sách phát?", color = Palette.TextPrimary) },
-            text = {
-                Text(
-                    "Danh sách \"${targetPl.name}\" sẽ bị xóa. Các file nhạc trong két vẫn giữ nguyên.",
-                    color = Palette.TextMuted
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val delId = targetPl.id
-                        playlistToDelete = null
-                        if (selectedPlaylistId == delId) selectedPlaylistId = null
-                        scope.launch {
-                            playlists = withContext(Dispatchers.IO) {
-                                playlistStore.deletePlaylist(delId)
-                            }
-                            Toast.makeText(context, "Đã xóa danh sách phát", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                ) { Text("Xóa", color = Palette.Danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { playlistToDelete = null }) {
-                    Text("Hủy", color = Palette.TextPrimary)
-                }
-            }
-        )
-    }
-
-    playlistIdForTrackPicker?.let { plId ->
-        val livePlaylist = playlists.firstOrNull { it.id == plId }
-        if (livePlaylist != null) {
-            AddTracksToPlaylistDialog(
-                playlist = livePlaylist,
-                allTracks = tracks,
-                vault = vault,
-                coverTick = coverRefreshTick,
-                onDismiss = { playlistIdForTrackPicker = null },
-                onToggleTrack = { trackId ->
-                    scope.launch {
-                        val (_, updated) = withContext(Dispatchers.IO) {
-                            playlistStore.toggleTrack(plId, trackId)
-                        }
-                        playlists = updated
-                    }
-                }
-            )
-        } else {
-            playlistIdForTrackPicker = null
-        }
-    }
-
-    if (showSleepDialog) {
-        AlertDialog(
-            onDismissRequest = { showSleepDialog = false },
-            containerColor = Palette.Surface,
-            title = { Text("Hẹn giờ tắt nhạc", color = Palette.TextPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(15, 30, 45, 60).forEach { min ->
-                        TextButton(
-                            onClick = {
-                                MusicPlaybackService.setStopAfterCurrentTrack(false)
-                                MusicPlaybackService.setSleepTimerMinutes(min)
-                                showSleepDialog = false
-                                Toast.makeText(context, "Sẽ tắt nhạc sau $min phút", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Sau $min phút", color = Palette.TextPrimary, modifier = Modifier.fillMaxWidth())
-                        }
-                    }
-                    TextButton(
-                        onClick = {
-                            MusicPlaybackService.setStopAfterCurrentTrack(true)
-                            showSleepDialog = false
-                            Toast.makeText(context, "Sẽ dừng sau khi hết bài hiện tại", Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            "Dừng sau khi hết bài hiện tại",
-                            color = Palette.Accent,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    if (sleepBadgeText != null) {
-                        HorizontalDivider(color = Palette.Divider, modifier = Modifier.padding(vertical = 4.dp))
-                        TextButton(
-                            onClick = {
-                                MusicPlaybackService.cancelSleepTimer()
-                                showSleepDialog = false
-                                Toast.makeText(context, "Đã hủy hẹn giờ tắt", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Hủy hẹn giờ hiện tại", color = Palette.Danger, modifier = Modifier.fillMaxWidth())
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showSleepDialog = false }) {
-                    Text("Đóng", color = Palette.TextMuted)
-                }
-            }
-        )
-    }
-}
-
-@Composable
-private fun LibraryTabContent(
-    tracks: List<Track>,
-    filteredTracks: List<Track>,
-    vault: MusicVault,
-    searchQuery: String,
-    onSearchChange: (String) -> Unit,
-    currentMediaId: String?,
-    isImporting: Boolean,
-    isEnriching: Boolean,
-    enrichDone: Int,
-    enrichTotal: Int,
-    coverTick: Int,
-    onCancelEnrich: () -> Unit,
-    onImportClick: () -> Unit,
-    onPlayAll: (Boolean) -> Unit,
-    onPlayTrack: (Track) -> Unit,
-    onPlayNext: (Track) -> Unit,
-    onAddToQueue: (Track) -> Unit,
-    onAddToPlaylist: (Track) -> Unit,
-    onEditTrack: (Track) -> Unit,
-    onRefreshTrack: (Track) -> Unit,
-    onDeleteTrack: (Track) -> Unit
-) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        if (isImporting) {
-            LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth(),
-                color = Palette.Accent,
-                trackColor = Palette.Card
-            )
-        }
-
-        if (isEnriching && enrichTotal > 0) {
-            Surface(color = Palette.CardHighlight, modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = Palette.Accent
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Đang tự tìm bìa & lời ($enrichDone/$enrichTotal)...",
-                        color = Palette.TextPrimary,
-                        fontSize = 12.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = onCancelEnrich) {
-                        Text("Dừng", color = Palette.Danger, fontSize = 12.sp)
-                    }
-                }
-            }
-        }
-
-        if (tracks.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(32.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = Palette.Accent,
-                        modifier = Modifier.size(64.dp)
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = "Két nhạc đang trống",
-                        color = Palette.TextPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Chọn các file nhạc để chép thẳng vào bộ nhớ riêng của app. App sẽ tự tìm tên chuẩn, ảnh bìa và lời bài hát.",
-                        color = Palette.TextMuted,
-                        fontSize = 13.sp,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(20.dp))
-                    Button(
-                        onClick = onImportClick,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Palette.Accent,
-                            contentColor = Palette.Bg
-                        )
-                    ) {
-                        Text("Nạp nhạc vào két", fontWeight = FontWeight.SemiBold)
-                    }
-                }
+        var bestSeenScore = -999
+        val match = if (needMeta) {
+            findBestMetadata(searchPairs, track.durationMs, allowVariants) { s ->
+                if (s > bestSeenScore) bestSeenScore = s
             }
         } else {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = { Text("Tìm bài hát hoặc nghệ sĩ...", color = Palette.TextMuted, fontSize = 14.sp) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Palette.TextMuted) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Xóa", tint = Palette.TextMuted)
-                        }
+            null
+        }
+
+        var newTitle: String? = null
+        var newArtist: String? = null
+        var coverBytes: ByteArray? = null
+
+        if (match != null) {
+            val shouldUpdateTitle = forceRefresh || artistMissing || dirtyTitle || noisyArtist || match.fromExtractedPair
+            val shouldUpdateArtist = forceRefresh || artistMissing || noisyArtist || match.fromExtractedPair
+
+            if (shouldUpdateTitle) {
+                newTitle = match.title.takeIf { it.isNotBlank() }
+            }
+            if (shouldUpdateArtist) {
+                newArtist = match.artist.takeIf { it.isNotBlank() }
+            }
+            if (forceRefresh || coverMissing) {
+                val allCoverUrls = (listOfNotNull(match.artworkUrl) + match.coverFallbacks).distinct()
+                for (url in allCoverUrls) {
+                    val bytes = httpGetBytes(url, MAX_COVER_BYTES)
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        coverBytes = bytes
+                        break
                     }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Palette.Accent,
-                    unfocusedBorderColor = Palette.Divider,
-                    focusedContainerColor = Palette.Surface,
-                    unfocusedContainerColor = Palette.Surface,
-                    focusedTextColor = Palette.TextPrimary,
-                    unfocusedTextColor = Palette.TextPrimary
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                }
+            }
+        }
+
+        val lyricCandidates = buildList {
+            if (match != null) add(SearchPair(match.title, match.artist))
+            addAll(searchPairs)
+        }.distinctBy { "${normalizeCompact(it.title)}|${normalizeCompact(it.artist)}" }.take(8)
+
+        var lyrics: String? = null
+        if (forceRefresh || lyricsMissing) {
+            for (cand in lyricCandidates) {
+                lyrics = fetchLyrics(cand.title, cand.artist, track.durationMs, cand.titleOnly)
+                if (!lyrics.isNullOrBlank()) break
+            }
+        }
+
+        val gotText = (newTitle != null && newTitle != track.title) ||
+            (newArtist != null && newArtist != track.artist)
+        val gotCover = coverBytes != null && coverBytes.isNotEmpty()
+        val gotLyrics = !lyrics.isNullOrBlank()
+
+        if (gotText || gotCover || gotLyrics) {
+            vault.updateTrackMetadata(
+                trackId = track.id,
+                newTitle = newTitle,
+                newArtist = newArtist,
+                coverBytes = coverBytes,
+                lyricsContent = lyrics
             )
-
-            if (filteredTracks.isNotEmpty()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
-                ) {
-                    Button(
-                        onClick = { onPlayAll(false) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Palette.Accent,
-                            contentColor = Palette.Bg
-                        ),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Phát tất cả", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
-                    }
-                    OutlinedButton(
-                        onClick = { onPlayAll(true) },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            Icons.Rounded.Shuffle,
-                            contentDescription = null,
-                            tint = Palette.Accent,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Trộn không lặp", color = Palette.TextPrimary, fontSize = 13.sp, maxLines = 1)
-                    }
-                }
-            }
-
-            if (filteredTracks.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Không tìm thấy bài phù hợp", color = Palette.TextMuted, fontSize = 14.sp)
-                }
+            EnrichOutcome(updated = true, gotCover = gotCover, gotLyrics = gotLyrics, gotText = gotText)
+        } else {
+            val firstQuery = searchPairs.firstOrNull()?.let {
+                listOf(it.title, it.artist).filter { s -> s.isNotBlank() }.joinToString(" - ")
+            }.orEmpty()
+            val hint = if (bestSeenScore > -999) {
+                "Không đủ khớp ($bestSeenScore đ) cho \"$firstQuery\" — dán link YT/SC nhé"
             } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 84.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(filteredTracks, key = { it.id }) { track ->
-                        val isCurrent = track.id == currentMediaId
-                        var menuExpanded by remember { mutableStateOf(false) }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (isCurrent) Palette.CardHighlight else Palette.Card)
-                                .clickable { onPlayTrack(track) }
-                                .padding(10.dp)
-                        ) {
-                            SharedTrackCover(
-                                coverFile = vault.coverFile(track),
-                                sizeDp = 50,
-                                refreshTick = coverTick
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    color = if (isCurrent) Palette.Accent else Palette.TextPrimary,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 15.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = "${track.artist} • ${formatClockTime(track.durationMs)}",
-                                        color = Palette.TextMuted,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    if (!track.lyricsFileName.isNullOrBlank()) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(Palette.AccentSoft)
-                                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                                        ) {
-                                            Text(
-                                                "LRC",
-                                                color = Palette.Accent,
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            Box {
-                                IconButton(onClick = { menuExpanded = true }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = "Tùy chọn bài hát",
-                                        tint = Palette.TextMuted
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = menuExpanded,
-                                    onDismissRequest = { menuExpanded = false },
-                                    containerColor = Palette.Surface
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Phát ngay", color = Palette.TextPrimary) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onPlayTrack(track)
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Phát tiếp theo", color = Palette.TextPrimary) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onPlayNext(track)
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Thêm vào hàng chờ", color = Palette.TextPrimary) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onAddToQueue(track)
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Thêm vào danh sách phát", color = Palette.TextPrimary) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onAddToPlaylist(track)
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Sửa tên / bìa / link YT-SC", color = Palette.Accent) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onEditTrack(track)
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Tìm lại bìa & lời tự động", color = Palette.TextPrimary) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onRefreshTrack(track)
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Xóa khỏi két", color = Palette.Danger) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onDeleteTrack(track)
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                "Không thấy kết quả cho \"$firstQuery\" — dán link YT/SC nhé"
             }
+            EnrichOutcome(updated = false, gotCover = false, gotLyrics = false, gotText = false, debugHint = hint)
         }
     }
-}
 
-@Composable
-private fun NowPlayingTabContent(
-    track: Track?,
-    vault: MusicVault,
-    vaultTracks: List<Track>,
-    coverTick: Int,
-    lyricsRaw: String?,
-    panelMode: PlayerPanelMode,
-    onChangePanelMode: (PlayerPanelMode) -> Unit,
-    queueItems: List<QueueEntry>,
-    currentQueueIndex: Int,
-    isPlaying: Boolean,
-    shuffleEnabled: Boolean,
-    repeatMode: Int,
-    positionMs: Long,
-    durationMs: Long,
-    isDraggingSlider: Boolean,
-    sliderDragValue: Float,
-    sleepBadgeText: String?,
-    isEnriching: Boolean,
-    onDragStartOrChange: (Float) -> Unit,
-    onDragFinish: () -> Unit,
-    onSeekTo: (Long) -> Unit,
-    onTogglePlay: () -> Unit,
-    onPrev: () -> Unit,
-    onNext: () -> Unit,
-    onToggleShuffle: () -> Unit,
-    onCycleRepeat: () -> Unit,
-    onJumpToQueueIndex: (Int) -> Unit,
-    onMoveQueueItem: (Int, Int) -> Unit,
-    onRemoveQueueItem: (Int) -> Unit,
-    onClearUpcomingQueue: () -> Unit,
-    onRefreshMetadata: () -> Unit,
-    onEditCurrentTrack: () -> Unit,
-    onOpenSleepTimer: () -> Unit,
-    onGoToLibrary: () -> Unit
-) {
-    if (track == null) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(32.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = null,
-                    tint = Palette.Accent,
-                    modifier = Modifier.size(64.dp)
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                Text(
-                    "Chưa có bài nào đang phát",
-                    color = Palette.TextPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Button(
-                    onClick = onGoToLibrary,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Palette.Accent,
-                        contentColor = Palette.Bg
-                    )
-                ) {
-                    Text("Chọn bài từ thư viện", fontWeight = FontWeight.SemiBold)
-                }
+    suspend fun fetchFromLink(rawUrl: String): LinkMetadata? = withContext(Dispatchers.IO) {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return@withContext null
+
+        val ytMatch = youtubeIdRegex.find(trimmed)
+        if (ytMatch != null) {
+            return@withContext fetchYouTubeOEmbed(ytMatch.groupValues[1])
+        }
+
+        val host = runCatching { URI(trimmed).host?.lowercase(Locale.US).orEmpty() }.getOrDefault("")
+        if (host.contains("soundcloud.com")) {
+            return@withContext fetchSoundCloudOEmbed(trimmed)
+        }
+        null
+    }
+
+    suspend fun applyLinkMetadata(
+        vault: MusicVault,
+        track: Track,
+        rawUrl: String
+    ): Result<LinkMetadata> = withContext(Dispatchers.IO) {
+        runCatching {
+            val meta = fetchFromLink(rawUrl)
+                ?: error("Không lấy được thông tin từ link (chỉ hỗ trợ YouTube / SoundCloud)")
+
+            val lyrics = if (vault.lyricsFile(track)?.exists() != true) {
+                fetchLyrics(meta.title, meta.artist, track.durationMs, titleOnly = false)
+                    ?: fetchLyrics(meta.title, "", track.durationMs, titleOnly = true)
+            } else {
+                null
             }
-        }
-        return
-    }
 
-    val syncedLines = remember(lyricsRaw) {
-        lyricsRaw?.let { MetadataFetcher.parseLrc(it) }.orEmpty()
-    }
-    val activeLyricIndex = remember(syncedLines, positionMs) {
-        if (syncedLines.isEmpty()) -1
-        else syncedLines.indexOfLast { it.timeMs <= positionMs }
-    }
-    val lyricListState = rememberLazyListState()
-
-    LaunchedEffect(activeLyricIndex, panelMode) {
-        if (panelMode == PlayerPanelMode.LYRICS && activeLyricIndex >= 0 && activeLyricIndex < syncedLines.size) {
-            lyricListState.animateScrollToItem((activeLyricIndex - 1).coerceAtLeast(0))
+            vault.updateTrackMetadata(
+                trackId = track.id,
+                newTitle = meta.title.takeIf { it.isNotBlank() },
+                newArtist = meta.artist.takeIf { it.isNotBlank() },
+                coverBytes = meta.coverBytes,
+                lyricsContent = lyrics
+            )
+            meta
         }
     }
 
-    val effectiveDuration = if (durationMs > 0L) durationMs else track.durationMs
-    val maxRange = effectiveDuration.coerceAtLeast(1L).toFloat()
-    val shownPosition = if (isDraggingSlider) sliderDragValue else positionMs.toFloat()
+    private fun fetchYouTubeOEmbed(videoId: String): LinkMetadata? {
+        val watchUrl = "https://www.youtube.com/watch?v=$videoId"
+        val body = httpGetText("https://www.youtube.com/oembed?url=${encode(watchUrl)}&format=json")
+            ?: return null
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        // Thanh chuyển nhanh: Bìa / Lời / Hàng chờ
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(bottom = 12.dp)
-        ) {
-            PlayerPanelMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = panelMode == mode,
-                    onClick = { onChangePanelMode(mode) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = mode.icon,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    label = {
-                        val label = if (mode == PlayerPanelMode.QUEUE && queueItems.isNotEmpty()) {
-                            "${mode.label} (${queueItems.size})"
-                        } else {
-                            mode.label
-                        }
-                        Text(label, fontSize = 12.sp)
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = Palette.Accent,
-                        selectedLabelColor = Palette.Bg,
-                        selectedLeadingIconColor = Palette.Bg,
-                        containerColor = Palette.Card,
-                        labelColor = Palette.TextPrimary,
-                        iconColor = Palette.TextMuted
-                    )
-                )
+        val obj = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        val rawTitle = obj.optString("title").trim()
+        val rawAuthor = topicSuffixRegex.replace(obj.optString("author_name").trim(), "").trim()
+        val oembedThumb = obj.optString("thumbnail_url").trim()
+
+        val (cleanTitle, cleanArtist) = splitVideoTitle(rawTitle, rawAuthor)
+
+        val thumbCandidates = listOfNotNull(
+            "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg",
+            "https://i.ytimg.com/vi/$videoId/sddefault.jpg",
+            oembedThumb.takeIf { it.startsWith("https://") },
+            "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+        ).distinct()
+
+        var coverBytes: ByteArray? = null
+        for (url in thumbCandidates) {
+            val bytes = httpGetBytes(url, MAX_COVER_BYTES)
+            val minBytes = if (url.contains("maxresdefault")) MIN_YT_MAXRES_BYTES else 1_000
+            if (bytes != null && bytes.size >= minBytes) {
+                coverBytes = bytes
+                break
             }
         }
 
-        // Khu vực hiển thị chính
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            contentAlignment = Alignment.Center
-        ) {
-            when (panelMode) {
-                PlayerPanelMode.COVER -> {
-                    SharedTrackCover(
-                        coverFile = vault.coverFile(track),
-                        sizeDp = 300,
-                        refreshTick = coverTick,
-                        modifier = Modifier
-                            .fillMaxWidth(0.84f)
-                            .aspectRatio(1f)
-                    )
-                }
-
-                PlayerPanelMode.LYRICS -> {
-                    Surface(
-                        color = Palette.Card,
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        when {
-                            syncedLines.isNotEmpty() -> {
-                                LazyColumn(
-                                    state = lyricListState,
-                                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 28.dp),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    itemsIndexed(syncedLines) { idx, line ->
-                                        val isCurrentLine = idx == activeLyricIndex
-                                        Text(
-                                            text = line.text,
-                                            color = if (isCurrentLine) Palette.Accent else Palette.TextMuted,
-                                            fontSize = if (isCurrentLine) 19.sp else 15.sp,
-                                            fontWeight = if (isCurrentLine) FontWeight.Bold else FontWeight.Normal,
-                                            lineHeight = 25.sp,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .clickable { onSeekTo(line.timeMs) }
-                                                .padding(vertical = 4.dp, horizontal = 4.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            !lyricsRaw.isNullOrBlank() -> {
-                                Text(
-                                    text = lyricsRaw,
-                                    color = Palette.TextPrimary,
-                                    fontSize = 15.sp,
-                                    lineHeight = 24.sp,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(20.dp)
-                                )
-                            }
-                            else -> {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(24.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.Lyrics,
-                                        contentDescription = null,
-                                        tint = Palette.TextMuted,
-                                        modifier = Modifier.size(44.dp)
-                                    )
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    Text("Chưa có lời bài hát", color = Palette.TextMuted, fontSize = 14.sp)
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    OutlinedButton(
-                                        enabled = !isEnriching,
-                                        onClick = onRefreshMetadata
-                                    ) {
-                                        Text("Tìm bìa & lời ngay", color = Palette.Accent)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                PlayerPanelMode.QUEUE -> {
-                    QueuePanelContent(
-                        queueItems = queueItems,
-                        currentQueueIndex = currentQueueIndex,
-                        vaultTracks = vaultTracks,
-                        vault = vault,
-                        coverTick = coverTick,
-                        shuffleEnabled = shuffleEnabled,
-                        onJumpTo = onJumpToQueueIndex,
-                        onMoveItem = onMoveQueueItem,
-                        onRemoveItem = onRemoveQueueItem,
-                        onClearUpcoming = onClearUpcomingQueue
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        Text(
-            text = track.title,
-            color = Palette.TextPrimary,
-            fontSize = 21.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onEditCurrentTrack() }
+        return LinkMetadata(
+            title = cleanTitle.ifBlank { rawTitle },
+            artist = cleanArtist.ifBlank { UNKNOWN_ARTIST },
+            coverBytes = coverBytes,
+            sourceName = "YouTube"
         )
-        Spacer(modifier = Modifier.height(3.dp))
-        Text(
-            text = track.artist,
-            color = Palette.TextMuted,
-            fontSize = 14.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Slider(
-            value = shownPosition.coerceIn(0f, maxRange),
-            onValueChange = onDragStartOrChange,
-            onValueChangeFinished = onDragFinish,
-            valueRange = 0f..maxRange,
-            colors = SliderDefaults.colors(
-                thumbColor = Palette.Accent,
-                activeTrackColor = Palette.Accent,
-                inactiveTrackColor = Palette.Divider
-            ),
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(formatClockTime(shownPosition.toLong()), color = Palette.TextMuted, fontSize = 12.sp)
-            Text(formatClockTime(effectiveDuration), color = Palette.TextMuted, fontSize = 12.sp)
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onToggleShuffle) {
-                Icon(
-                    imageVector = Icons.Rounded.Shuffle,
-                    contentDescription = "Trộn ngẫu nhiên không lặp",
-                    tint = if (shuffleEnabled) Palette.Accent else Palette.TextMuted
-                )
-            }
-            IconButton(onClick = onPrev) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipPrevious,
-                    contentDescription = "Bài trước",
-                    tint = Palette.TextPrimary,
-                    modifier = Modifier.size(34.dp)
-                )
-            }
-            FilledIconButton(
-                onClick = onTogglePlay,
-                shape = CircleShape,
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = Palette.Accent,
-                    contentColor = Palette.Bg
-                ),
-                modifier = Modifier.size(62.dp)
-            ) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isPlaying) "Tạm dừng" else "Phát",
-                    modifier = Modifier.size(36.dp)
-                )
-            }
-            IconButton(onClick = onNext) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = "Bài kế tiếp",
-                    tint = Palette.TextPrimary,
-                    modifier = Modifier.size(34.dp)
-                )
-            }
-            IconButton(onClick = onCycleRepeat) {
-                Icon(
-                    imageVector = if (repeatMode == Player.REPEAT_MODE_ONE) {
-                        Icons.Rounded.RepeatOne
-                    } else {
-                        Icons.Rounded.Repeat
-                    },
-                    contentDescription = "Chế độ lặp lại",
-                    tint = if (repeatMode != Player.REPEAT_MODE_OFF) Palette.Accent else Palette.TextMuted
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            TextButton(onClick = onEditCurrentTrack) {
-                Icon(
-                    imageVector = Icons.Rounded.Image,
-                    contentDescription = null,
-                    tint = Palette.Accent,
-                    modifier = Modifier.size(17.dp)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text("Sửa / Link", color = Palette.TextPrimary, fontSize = 12.sp)
-            }
-            TextButton(
-                enabled = !isEnriching,
-                onClick = onRefreshMetadata
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = null,
-                    tint = if (isEnriching) Palette.TextMuted else Palette.Accent,
-                    modifier = Modifier.size(17.dp)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text("Tìm lại", color = if (isEnriching) Palette.TextMuted else Palette.TextPrimary, fontSize = 12.sp)
-            }
-            TextButton(onClick = onOpenSleepTimer) {
-                Icon(
-                    imageVector = Icons.Rounded.Bedtime,
-                    contentDescription = null,
-                    tint = if (sleepBadgeText != null) Palette.Accent else Palette.TextMuted,
-                    modifier = Modifier.size(17.dp)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(if (sleepBadgeText != null) "Hẹn bật" else "Hẹn tắt", color = Palette.TextPrimary, fontSize = 12.sp)
-            }
-        }
     }
-}
 
-@Composable
-private fun RecapTabContent(
-    recap: RecapSummary,
-    vault: MusicVault,
-    vaultTracks: List<Track>,
-    coverTick: Int,
-    statsPeriod: StatsPeriod,
-    selectedMonth: YearMonth,
-    selectedYear: Int,
-    isExporting: Boolean,
-    onSelectPeriod: (StatsPeriod) -> Unit,
-    onChangeMonth: (Int) -> Unit,
-    onChangeYear: (Int) -> Unit,
-    onExportCard: () -> Unit,
-    onBackupJson: () -> Unit,
-    onRestoreJson: () -> Unit,
-    onPlayStatTrack: (TrackStat) -> Unit
-) {
-    val tracksById = remember(vaultTracks) { vaultTracks.associateBy { it.id } }
+    private fun fetchSoundCloudOEmbed(rawUrl: String): LinkMetadata? {
+        val resolvedUrl = resolveRedirectUrl(rawUrl)
+        val body = httpGetText("https://soundcloud.com/oembed?format=json&url=${encode(resolvedUrl)}")
+            ?: return null
 
-    LazyColumn(
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxSize()
-    ) {
-        item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(StatsPeriod.entries) { period ->
-                    FilterChip(
-                        selected = statsPeriod == period,
-                        onClick = { onSelectPeriod(period) },
-                        label = { Text(period.label) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Palette.Accent,
-                            selectedLabelColor = Palette.Bg,
-                            containerColor = Palette.Card,
-                            labelColor = Palette.TextPrimary
-                        )
-                    )
-                }
-            }
-        }
+        val obj = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        val rawTitle = obj.optString("title").trim()
+        val rawAuthor = obj.optString("author_name").trim()
+        val rawThumb = obj.optString("thumbnail_url").trim()
 
-        if (statsPeriod == StatsPeriod.MONTH || statsPeriod == StatsPeriod.YEAR) {
-            item {
-                val canGoNext = if (statsPeriod == StatsPeriod.MONTH) {
-                    selectedMonth < YearMonth.now()
+        val strippedTitle = if (rawAuthor.isNotBlank() &&
+            rawTitle.endsWith(" by $rawAuthor", ignoreCase = true)
+        ) {
+            rawTitle.substring(0, rawTitle.length - (" by $rawAuthor").length).trim()
+        } else {
+            soundcloudByRegex.replace(rawTitle) { m ->
+                if (rawAuthor.isBlank() || m.groupValues[1].trim().equals(rawAuthor, ignoreCase = true)) {
+                    ""
                 } else {
-                    selectedYear < LocalDate.now().year
+                    m.value
                 }
-                Surface(color = Palette.Card, shape = RoundedCornerShape(12.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = {
-                            if (statsPeriod == StatsPeriod.MONTH) onChangeMonth(-1) else onChangeYear(-1)
-                        }) {
-                            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Trước", tint = Palette.TextPrimary)
-                        }
-                        Text(
-                            text = if (statsPeriod == StatsPeriod.MONTH) {
-                                String.format(Locale.US, "Tháng %02d/%d", selectedMonth.monthValue, selectedMonth.year)
-                            } else {
-                                "Năm $selectedYear"
-                            },
-                            color = Palette.TextPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp
-                        )
-                        IconButton(
-                            enabled = canGoNext,
-                            onClick = {
-                                if (statsPeriod == StatsPeriod.MONTH) onChangeMonth(1) else onChangeYear(1)
-                            }
-                        ) {
-                            Icon(
-                                Icons.Rounded.ChevronRight,
-                                contentDescription = "Sau",
-                                tint = if (canGoNext) Palette.TextPrimary else Palette.Divider
-                            )
-                        }
-                    }
-                }
+            }.trim()
+        }
+
+        val (cleanTitle, cleanArtist) = splitVideoTitle(strippedTitle, rawAuthor)
+
+        val thumbCandidates = buildList {
+            if (rawThumb.startsWith("https://")) {
+                val hd = rawThumb
+                    .replace("-t200x200.", "-t500x500.")
+                    .replace("-large.", "-t500x500.")
+                if (hd != rawThumb) add(hd)
+                add(rawThumb)
             }
         }
 
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    StatBox("THỜI GIAN NGHE", formatListenText(recap.totalListenedMs), Modifier.weight(1f))
-                    StatBox("LƯỢT NGHE HỢP LỆ", "${recap.totalValidPlays} lượt", Modifier.weight(1f))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    StatBox("CHUỖI NGHE LIÊN TIẾP", "${recap.longestStreakDays} ngày", Modifier.weight(1f))
-                    StatBox("GIỜ ĐỈNH NHẤT", recap.peakHourLabel, Modifier.weight(1f))
-                }
-                Text(
-                    text = "Chỉ tính 1 lượt hợp lệ khi nghe ≥ 30 giây hoặc ≥ 50% thời lượng bài (${recap.uniqueTracks} bài khác nhau).",
-                    color = Palette.TextMuted,
-                    fontSize = 11.sp
-                )
+        var coverBytes: ByteArray? = null
+        for (url in thumbCandidates) {
+            val bytes = httpGetBytes(url, MAX_COVER_BYTES)
+            if (bytes != null && bytes.size >= 1_000) {
+                coverBytes = bytes
+                break
             }
         }
 
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    enabled = !isExporting,
-                    onClick = onExportCard,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Palette.Accent,
-                        contentColor = Palette.Bg
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (isExporting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = Palette.Bg
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
-                    Text("Xuất ảnh thẻ Recap 9:16 vào Thư viện", fontWeight = FontWeight.SemiBold)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = onBackupJson, modifier = Modifier.weight(1f)) {
-                        Icon(
-                            Icons.Rounded.FileUpload,
-                            contentDescription = null,
-                            tint = Palette.Accent,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Sao lưu JSON", color = Palette.TextPrimary, fontSize = 12.sp)
-                    }
-                    OutlinedButton(onClick = onRestoreJson, modifier = Modifier.weight(1f)) {
-                        Icon(
-                            Icons.Rounded.FileDownload,
-                            contentDescription = null,
-                            tint = Palette.Accent,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Khôi phục JSON", color = Palette.TextPrimary, fontSize = 12.sp)
-                    }
-                }
-            }
-        }
+        return LinkMetadata(
+            title = cleanTitle.ifBlank { rawTitle },
+            artist = cleanArtist.ifBlank { UNKNOWN_ARTIST },
+            coverBytes = coverBytes,
+            sourceName = "SoundCloud"
+        )
+    }
 
-        item {
-            Text(
-                text = "TOP BÀI HÁT NGHE NHIỀU NHẤT",
-                color = Palette.Accent,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.8.sp,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-        }
-
-        if (recap.topTracks.isEmpty()) {
-            item {
-                Surface(color = Palette.Card, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "Chưa có lượt nghe hợp lệ trong giai đoạn này. Cứ nghe nhạc như bình thường, hệ thống sẽ tự thống kê ở nền.",
-                        color = Palette.TextMuted,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
-            }
+    private fun splitVideoTitle(rawTitle: String, fallbackArtist: String): Pair<String, String> {
+        val cleaned = cleanText(rawTitle)
+        val pipeParts = cleaned.split(titleSplitPipeRegex).map { it.trim() }.filter { it.isNotEmpty() }
+        val base = stripAllBrackets(pipeParts.firstOrNull().orEmpty().ifBlank { cleaned })
+        val parts = base.split(" - ", limit = 2)
+        return if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+            parts[1].trim() to parts[0].trim()
         } else {
-            itemsIndexed(recap.topTracks.take(20), key = { _, stat -> stat.trackId }) { idx, stat ->
-                val liveTrack = tracksById[stat.trackId]
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Palette.Card)
-                        .clickable { onPlayStatTrack(stat) }
-                        .padding(10.dp)
-                ) {
-                    Text(
-                        text = "#${idx + 1}",
-                        color = if (idx < 3) Palette.Accent else Palette.TextMuted,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.width(34.dp)
-                    )
-                    SharedTrackCover(
-                        coverFile = liveTrack?.let { vault.coverFile(it) },
-                        sizeDp = 44,
-                        refreshTick = coverTick
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stat.title,
-                            color = Palette.TextPrimary,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = if (stat.isInVault) stat.artist else "${stat.artist} • Đã xóa khỏi két",
-                            color = Palette.TextMuted,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            "${stat.playCount} lượt",
-                            color = Palette.Accent,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp
-                        )
-                        Text(formatListenText(stat.totalListenedMs), color = Palette.TextMuted, fontSize = 11.sp)
+            base to fallbackArtist
+        }
+    }
+
+    private fun buildSearchPairs(
+        rawTitle: String,
+        rawArtist: String,
+        artistMissing: Boolean
+    ): List<SearchPair> {
+        val cleanedFullTitle = cleanText(rawTitle)
+        val pipeParts = cleanedFullTitle
+            .split(titleSplitPipeRegex)
+            .map { stripAllBrackets(it) }
+            .filter { it.isNotBlank() }
+
+        val coreTitle = stripAllBrackets(pipeParts.firstOrNull().orEmpty().ifBlank { cleanedFullTitle })
+            .let { featSuffixRegex.replace(it, "").trim() }
+            .ifBlank { cleanedFullTitle }
+
+        val artistCandidates = buildList {
+            if (!artistMissing) {
+                val baseArtist = cleanArtistText(rawArtist)
+                artistSplitRegex.split(rawArtist)
+                    .map { cleanArtistText(it) }
+                    .filter { it.isNotBlank() && !isGenericNoiseWord(it) }
+                    .forEach { add(it) }
+                if (baseArtist.isNotBlank() && !isGenericNoiseWord(baseArtist)) {
+                    add(baseArtist)
+                }
+            }
+            if (pipeParts.size >= 2) {
+                pipeParts.drop(1).forEach { extra ->
+                    val cleanedExtra = cleanArtistText(extra)
+                    if (cleanedExtra.isNotBlank() && !isGenericNoiseWord(cleanedExtra)) {
+                        add(cleanedExtra)
                     }
                 }
             }
-        }
+        }.distinct()
 
-        if (recap.topArtists.isNotEmpty()) {
-            item {
-                Text(
-                    text = "TOP NGHỆ SĨ",
-                    color = Palette.Accent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
-            }
-            itemsIndexed(recap.topArtists.take(10)) { idx, artist ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Palette.Card)
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                ) {
-                    Text(
-                        text = "${idx + 1}.",
-                        color = if (idx < 3) Palette.Accent else Palette.TextMuted,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.width(26.dp)
-                    )
-                    Text(
-                        text = artist.artist,
-                        color = Palette.TextPrimary,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = "${artist.playCount} lượt • ${formatListenText(artist.totalListenedMs)}",
-                        color = Palette.TextMuted,
-                        fontSize = 12.sp
-                    )
+        val result = mutableListOf<SearchPair>()
+        val dashParts = coreTitle.split(" - ", limit = 2).map { it.trim() }
+
+        // 1. Khi tiêu đề có " - ", tách hai vế (trị cả "Title - Artist" lẫn "Artist - Title")
+        if (dashParts.size == 2 && dashParts[0].isNotBlank() && dashParts[1].isNotBlank()) {
+            val left = dashParts[0]
+            val right = dashParts[1]
+            val nLeft = normalizeCompact(left)
+            val nRight = normalizeCompact(right)
+            val primaryArtistNorm = artistCandidates.firstOrNull()?.let { normalizeCompact(it) }.orEmpty()
+
+            when {
+                primaryArtistNorm.isNotEmpty() && (nLeft == primaryArtistNorm || nLeft.contains(primaryArtistNorm) || primaryArtistNorm.contains(nLeft)) -> {
+                    result.add(SearchPair(right, left, extractedFromTitle = true))
+                    result.add(SearchPair(left, right, extractedFromTitle = true))
+                    result.add(SearchPair(right, "", extractedFromTitle = true, titleOnly = true))
+                    result.add(SearchPair(left, "", extractedFromTitle = true, titleOnly = true))
+                }
+                primaryArtistNorm.isNotEmpty() && (nRight == primaryArtistNorm || nRight.contains(primaryArtistNorm) || primaryArtistNorm.contains(nRight)) -> {
+                    result.add(SearchPair(left, right, extractedFromTitle = true))
+                    result.add(SearchPair(right, left, extractedFromTitle = true))
+                    result.add(SearchPair(left, "", extractedFromTitle = true, titleOnly = true))
+                    result.add(SearchPair(right, "", extractedFromTitle = true, titleOnly = true))
+                }
+                else -> {
+                    result.add(SearchPair(left, right, extractedFromTitle = true))
+                    result.add(SearchPair(right, left, extractedFromTitle = true))
+                    // Cực kỳ quan trọng khi tên nghệ sĩ lưu ở kho Nhật là Kanji còn file là Romaji (vd: Akari Kito vs 鬼頭明里)
+                    result.add(SearchPair(left, "", extractedFromTitle = true, titleOnly = true))
+                    result.add(SearchPair(right, "", extractedFromTitle = true, titleOnly = true))
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun MiniPlayerBar(
-    track: Track,
-    vault: MusicVault,
-    coverTick: Int,
-    isPlaying: Boolean,
-    onOpen: () -> Unit,
-    onTogglePlay: () -> Unit,
-    onNext: () -> Unit
-) {
-    Surface(
-        color = Palette.Card,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onOpen() }
-    ) {
-        Column {
-            HorizontalDivider(color = Palette.Divider, thickness = 1.dp)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                SharedTrackCover(coverFile = vault.coverFile(track), sizeDp = 42, refreshTick = coverTick)
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        color = Palette.TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = track.artist,
-                        color = Palette.TextMuted,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+        // 2. Ghép coreTitle với từng tên nghệ sĩ sạch
+        for (art in artistCandidates.take(2)) {
+            result.add(SearchPair(coreTitle, art, extractedFromTitle = false))
+        }
+
+        // 3. Dự phòng chỉ tìm bằng coreTitle (khóa chặt thời lượng ±18 giây)
+        result.add(SearchPair(coreTitle, "", extractedFromTitle = false, titleOnly = true))
+
+        return result
+            .filter { it.title.isNotBlank() }
+            .distinctBy { "${normalizeCompact(it.title)}|${normalizeCompact(it.artist)}" }
+            .take(10)
+    }
+
+    private fun findBestMetadata(
+        pairs: List<SearchPair>,
+        durationMs: Long,
+        allowVariants: Boolean,
+        onScoreSeen: (Int) -> Unit
+    ): MetadataMatch? {
+        var bestOverall: MetadataMatch? = null
+
+        fun consider(candidate: MetadataMatch?) {
+            if (candidate == null) return
+            if (bestOverall == null || candidate.score > bestOverall!!.score) {
+                bestOverall = candidate
+            }
+        }
+
+        for (pair in pairs) {
+            val isCjk = isLikelyCjk("${pair.title} ${pair.artist}")
+            val countries = if (isCjk) listOf("JP", null) else listOf(null, "JP")
+
+            // 1. iTunes Search (quét cả US & JP, limit=20)
+            for (country in countries) {
+                val cand = searchItunes(pair, country, durationMs, allowVariants, onScoreSeen)
+                consider(cand)
+                if (bestOverall != null && bestOverall!!.score >= 85 && !bestOverall!!.artworkUrl.isNullOrBlank()) {
+                    return bestOverall
+                }
+            }
+
+            // 2. Deezer Public API (limit=20)
+            val deezerCand = searchDeezer(pair, durationMs, allowVariants, onScoreSeen)
+            consider(deezerCand)
+            if (bestOverall != null && bestOverall!!.score >= 85 && !bestOverall!!.artworkUrl.isNullOrBlank()) {
+                return bestOverall
+            }
+        }
+
+        if (bestOverall != null && bestOverall!!.score >= 60 && !bestOverall!!.artworkUrl.isNullOrBlank()) {
+            return bestOverall
+        }
+
+        // 3. MusicBrainz + Cover Art Archive (dự phòng cho Vocaloid / anime OST / doujin)
+        for (pair in pairs.take(4)) {
+            val mbCand = searchMusicBrainz(pair, durationMs, allowVariants, onScoreSeen)
+            consider(mbCand)
+            if (bestOverall != null && bestOverall!!.score >= 80 && !bestOverall!!.artworkUrl.isNullOrBlank()) {
+                return bestOverall
+            }
+        }
+
+        return bestOverall
+    }
+
+    private fun searchItunes(
+        pair: SearchPair,
+        country: String?,
+        targetDurationMs: Long,
+        allowVariants: Boolean,
+        onScoreSeen: (Int) -> Unit
+    ): MetadataMatch? {
+        val term = listOf(pair.title, pair.artist).filter { it.isNotBlank() }.joinToString(" ")
+        if (term.isBlank()) return null
+
+        val countryParam = country?.let { "&country=$it" }.orEmpty()
+        val body = httpGetText(
+            "https://itunes.apple.com/search?term=${encode(term)}$countryParam&entity=song&limit=20"
+        ) ?: return null
+
+        val minScore = if (pair.titleOnly) MIN_TITLE_ONLY_SCORE else MIN_VALID_SCORE
+        return runCatching {
+            val results = JSONObject(body).optJSONArray("results") ?: return null
+            var best: MetadataMatch? = null
+            for (i in 0 until results.length()) {
+                val obj = results.getJSONObject(i)
+                val trackName = obj.optString("trackName").trim()
+                val artistName = obj.optString("artistName").trim()
+                if (trackName.isEmpty()) continue
+                val art100 = obj.optString("artworkUrl100").trim()
+                val artHd = art100
+                    .takeIf { it.startsWith("https://") }
+                    ?.replace(artworkSizeRegex, "600x600bb")
+                val dur = obj.optLong("trackTimeMillis", 0L)
+                val score = scoreCandidate(pair, targetDurationMs, allowVariants, trackName, artistName, dur)
+                onScoreSeen(score)
+                if (score >= minScore && (best == null || score > best.score)) {
+                    best = MetadataMatch(
+                        title = trackName,
+                        artist = artistName,
+                        artworkUrl = artHd,
+                        coverFallbacks = emptyList(),
+                        durationMs = dur,
+                        score = score,
+                        fromExtractedPair = pair.extractedFromTitle
                     )
                 }
-                IconButton(onClick = onTogglePlay) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "Tạm dừng" else "Phát",
-                        tint = Palette.Accent
+            }
+            best
+        }.getOrNull()
+    }
+
+    private fun searchDeezer(
+        pair: SearchPair,
+        targetDurationMs: Long,
+        allowVariants: Boolean,
+        onScoreSeen: (Int) -> Unit
+    ): MetadataMatch? {
+        val term = listOf(pair.title, pair.artist).filter { it.isNotBlank() }.joinToString(" ")
+        if (term.isBlank()) return null
+
+        val body = httpGetText("https://api.deezer.com/search?q=${encode(term)}&limit=20")
+            ?: return null
+
+        val minScore = if (pair.titleOnly) MIN_TITLE_ONLY_SCORE else MIN_VALID_SCORE
+        return runCatching {
+            val data = JSONObject(body).optJSONArray("data") ?: return null
+            var best: MetadataMatch? = null
+            for (i in 0 until data.length()) {
+                val obj = data.getJSONObject(i)
+                val trackName = obj.optString("title").trim()
+                val artistName = obj.optJSONObject("artist")?.optString("name")?.trim().orEmpty()
+                if (trackName.isEmpty()) continue
+                val album = obj.optJSONObject("album")
+                val coverUrl = listOfNotNull(
+                    album?.optString("cover_xl")?.takeIf { it.startsWith("https://") },
+                    album?.optString("cover_big")?.takeIf { it.startsWith("https://") },
+                    album?.optString("cover_medium")?.takeIf { it.startsWith("https://") }
+                ).firstOrNull()
+                val durMs = obj.optLong("duration", 0L) * 1000L
+                val score = scoreCandidate(pair, targetDurationMs, allowVariants, trackName, artistName, durMs)
+                onScoreSeen(score)
+                if (score >= minScore && (best == null || score > best.score)) {
+                    best = MetadataMatch(
+                        title = trackName,
+                        artist = artistName,
+                        artworkUrl = coverUrl,
+                        coverFallbacks = emptyList(),
+                        durationMs = durMs,
+                        score = score,
+                        fromExtractedPair = pair.extractedFromTitle
                     )
                 }
-                IconButton(onClick = onNext) {
-                    Icon(Icons.Rounded.SkipNext, contentDescription = "Bài tiếp theo", tint = Palette.TextPrimary)
+            }
+            best
+        }.getOrNull()
+    }
+
+    private fun searchMusicBrainz(
+        pair: SearchPair,
+        targetDurationMs: Long,
+        allowVariants: Boolean,
+        onScoreSeen: (Int) -> Unit
+    ): MetadataMatch? {
+        if (pair.title.isBlank()) return null
+        val safeTitle = pair.title.replace("\"", "")
+        val query = buildString {
+            append("recording:\"").append(safeTitle).append("\"")
+            if (pair.artist.isNotBlank()) {
+                val safeArtist = pair.artist.replace("\"", "")
+                append(" AND artist:\"").append(safeArtist).append("\"")
+            }
+        }
+        val body = httpGetText("https://musicbrainz.org/ws/2/recording/?query=${encode(query)}&fmt=json&limit=10")
+            ?: return null
+
+        val minScore = if (pair.titleOnly) MIN_TITLE_ONLY_SCORE else MIN_VALID_SCORE
+        return runCatching {
+            val recs = JSONObject(body).optJSONArray("recordings") ?: return null
+            var best: MetadataMatch? = null
+            for (i in 0 until recs.length()) {
+                val obj = recs.getJSONObject(i)
+                val trackName = obj.optString("title").trim()
+                if (trackName.isEmpty()) continue
+                val artistCredits = obj.optJSONArray("artist-credit")
+                val artistName = artistCredits?.optJSONObject(0)?.optString("name")?.trim().orEmpty()
+                val durMs = obj.optLong("length", 0L)
+                val releases = obj.optJSONArray("releases")
+                val coverUrls = buildList {
+                    if (releases != null) {
+                        for (r in 0 until minOf(releases.length(), 3)) {
+                            val relId = releases.optJSONObject(r)?.optString("id")?.trim()
+                            if (!relId.isNullOrBlank()) {
+                                add("https://coverartarchive.org/release/$relId/front-500")
+                            }
+                        }
+                    }
+                }
+                val score = scoreCandidate(pair, targetDurationMs, allowVariants, trackName, artistName, durMs)
+                onScoreSeen(score)
+                if (score >= minScore && (best == null || score > best.score)) {
+                    best = MetadataMatch(
+                        title = trackName,
+                        artist = artistName,
+                        artworkUrl = coverUrls.firstOrNull(),
+                        coverFallbacks = coverUrls.drop(1),
+                        durationMs = durMs,
+                        score = score,
+                        fromExtractedPair = pair.extractedFromTitle
+                    )
+                }
+            }
+            best
+        }.getOrNull()
+    }
+
+    private fun scoreCandidate(
+        pair: SearchPair,
+        targetDurationMs: Long,
+        allowVariants: Boolean,
+        candTitle: String,
+        candArtist: String,
+        candDurationMs: Long
+    ): Int {
+        val qt = normalizeForMatch(pair.title)
+        val ct = normalizeForMatch(candTitle)
+        val qtCompact = qt.replace(" ", "")
+        val ctCompact = ct.replace(" ", "")
+        if (qtCompact.isEmpty() || ctCompact.isEmpty()) return 0
+
+        // Tìm theo tên bài đơn lẻ: bắt buộc thời lượng khớp sát (±18 giây) để tránh bắt nhầm bài khác
+        if (pair.titleOnly && targetDurationMs > 0L) {
+            if (candDurationMs <= 0L || abs(candDurationMs - targetDurationMs) > TITLE_ONLY_MAX_DUR_DIFF_MS) {
+                return 0
+            }
+        }
+
+        var score = 0
+        score += when {
+            qtCompact == ctCompact -> 50
+            ctCompact.contains(qtCompact) || qtCompact.contains(ctCompact) -> {
+                if (pair.titleOnly) 32 else 36
+            }
+            isLikelyCjk(qtCompact + ctCompact) -> (charBigramOverlap(qtCompact, ctCompact) * 40).toInt()
+            else -> (tokenOverlapRatio(qt, ct) * 35).toInt()
+        }
+
+        // Phạt nặng bản Karaoke / Instrumental / TV Size / Cover nếu file gốc không phải bản đó
+        if (!allowVariants && variantNoiseRegex.containsMatchIn(candTitle)) {
+            score -= 40
+        }
+
+        val qa = normalizeForMatch(pair.artist)
+        val ca = normalizeForMatch(candArtist)
+        val qaCompact = qa.replace(" ", "")
+        val caCompact = ca.replace(" ", "")
+
+        if (qaCompact.isNotEmpty() && caCompact.isNotEmpty()) {
+            when {
+                qaCompact == caCompact -> score += 35
+                caCompact.contains(qaCompact) || qaCompact.contains(caCompact) -> score += 26
+                // Không phạt -20 khi khác hệ chữ (vd: Akari Kito vs 鬼頭明里)
+                !isSameScript(qaCompact, caCompact) -> score += 0
+                isLikelyCjk(qaCompact) -> {
+                    val sim = charBigramOverlap(qaCompact, caCompact)
+                    score += if (sim >= 0.4) (sim * 28).toInt() else -20
+                }
+                else -> {
+                    val overlap = tokenOverlapRatio(qa, ca)
+                    score += if (overlap > 0.0) (overlap * 22).toInt() else -20
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun StatBox(label: String, value: String, modifier: Modifier = Modifier) {
-    Surface(color = Palette.Card, shape = RoundedCornerShape(14.dp), modifier = modifier) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(text = label, color = Palette.TextMuted, fontSize = 10.sp, letterSpacing = 0.5.sp)
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = value,
-                color = Palette.TextPrimary,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-private fun readCompressedCoverBytes(context: Context, uri: Uri): ByteArray? {
-    val maxRawBytes = 10 * 1024 * 1024
-    val rawBytes = runCatching {
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(8192)
-            var total = 0
-            while (true) {
-                val read = input.read(buf)
-                if (read == -1) break
-                total += read
-                if (total > maxRawBytes) return null
-                out.write(buf, 0, read)
+        if (targetDurationMs > 0L && candDurationMs > 0L) {
+            val diff = abs(candDurationMs - targetDurationMs)
+            score += when {
+                diff <= 3_000L -> 35
+                diff <= 8_000L -> 20
+                diff <= 15_000L -> 10
+                diff <= 25_000L -> 0
+                diff > 40_000L -> -30
+                else -> -10
             }
-            out.toByteArray()
         }
-    }.getOrNull() ?: return null
 
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-    if (rawBytes.size <= 1_200_000) return rawBytes
-
-    var sample = 1
-    while (bounds.outWidth / sample > 1200 || bounds.outHeight / sample > 1200) {
-        sample *= 2
+        return score
     }
-    val decoded = BitmapFactory.decodeByteArray(
-        rawBytes,
-        0,
-        rawBytes.size,
-        BitmapFactory.Options().apply { inSampleSize = sample }
-    ) ?: return null
 
-    return try {
-        val out = ByteArrayOutputStream()
-        decoded.compress(Bitmap.CompressFormat.JPEG, 88, out)
-        out.toByteArray()
-    } finally {
-        decoded.recycle()
+    private fun titleLooksDirty(rawTitle: String): Boolean {
+        if (junkPrefixRegex.containsMatchIn(rawTitle) ||
+            junkBracketRegex.containsMatchIn(rawTitle) ||
+            rawTitle.contains('(') || rawTitle.contains('[') ||
+            rawTitle.contains('（') || rawTitle.contains('［') ||
+            rawTitle.contains('【') || rawTitle.contains('｜') ||
+            rawTitle.contains('|') || rawTitle.contains('／')
+        ) {
+            return true
+        }
+        val normalized = dashNormalizeRegex.replace(rawTitle, " - ")
+        return normalized.contains(" - ")
+    }
+
+    private fun artistLooksLikeChannel(rawArtist: String): Boolean {
+        if (rawArtist.isBlank() || rawArtist.equals(UNKNOWN_ARTIST, ignoreCase = true)) return false
+        return rawArtist.contains('/') ||
+            rawArtist.contains('／') ||
+            artistNoiseRegex.containsMatchIn(rawArtist)
+    }
+
+    private fun isGenericNoiseWord(text: String): Boolean {
+        val low = text.trim().lowercase(Locale.US)
+        return low in setOf("official", "mv", "m/v", "music video", "audio", "lyric", "lyrics", "video", "hd", "hq")
+    }
+
+    private fun isLikelyCjk(text: String): Boolean = cjkRegex.containsMatchIn(text)
+
+    private fun isSameScript(a: String, b: String): Boolean = isLikelyCjk(a) == isLikelyCjk(b)
+
+    private fun cleanText(input: String): String {
+        return input
+            .replace('\u00A0', ' ')
+            .replace('\u3000', ' ')
+            .replace('_', ' ')
+            .let { dashNormalizeRegex.replace(it, " - ") }
+            .let { junkPrefixRegex.replace(it, "") }
+            .let { junkBracketRegex.replace(it, "") }
+            .let { trackNumberPrefixRegex.replace(it, "") }
+            .let { multiSpaceRegex.replace(it, " ") }
+            .trim()
+    }
+
+    private fun stripAllBrackets(input: String): String {
+        var cur = input
+        repeat(4) {
+            val next = anyBracketRegex.replace(cur, " ")
+            if (next == cur) return@repeat
+            cur = next
+        }
+        // Xử lý cả ngoặc mở bị cắt cụt (vd: "Tiny Light - Akari Kito ( Toilet...")
+        val openTrimmed = trailingOpenBracketRegex.replace(cur, " ").trim()
+        if (openTrimmed.length >= 2) {
+            cur = openTrimmed
+        }
+        val cleaned = bracketCharsOnlyRegex.replace(cur, " ")
+            .let { multiSpaceRegex.replace(it, " ") }
+            .trim()
+        return cleaned.ifBlank { input.trim() }
+    }
+
+    private fun cleanArtistText(input: String): String {
+        return artistNoiseRegex.replace(stripAllBrackets(input), " ")
+            .let { multiSpaceRegex.replace(it, " ") }
+            .trim()
+    }
+
+    private fun normalizeForMatch(input: String): String {
+        return nonWordRegex.replace(input.lowercase(Locale.getDefault()), " ")
+            .let { multiSpaceRegex.replace(it, " ") }
+            .trim()
+    }
+
+    private fun normalizeCompact(input: String): String = normalizeForMatch(input).replace(" ", "")
+
+    private fun tokenOverlapRatio(a: String, b: String): Double {
+        val sa = a.split(' ').filter { it.isNotBlank() }.toSet()
+        val sb = b.split(' ').filter { it.isNotBlank() }.toSet()
+        if (sa.isEmpty() || sb.isEmpty()) return 0.0
+        val common = sa.intersect(sb).size
+        return common.toDouble() / minOf(sa.size, sb.size).toDouble()
+    }
+
+    private fun charBigramOverlap(a: String, b: String): Double {
+        if (a.length < 2 || b.length < 2) return if (a == b) 1.0 else 0.0
+        val sa = (0 until a.length - 1).map { a.substring(it, it + 2) }.toSet()
+        val sb = (0 until b.length - 1).map { b.substring(it, it + 2) }.toSet()
+        if (sa.isEmpty() || sb.isEmpty()) return 0.0
+        return sa.intersect(sb).size.toDouble() / minOf(sa.size, sb.size).toDouble()
+    }
+
+    private fun fetchLyrics(
+        title: String,
+        artist: String,
+        durationMs: Long,
+        titleOnly: Boolean
+    ): String? {
+        if (title.isBlank()) return null
+
+        if (artist.isNotBlank()) {
+            val directParams = buildString {
+                append("track_name=").append(encode(title))
+                append("&artist_name=").append(encode(artist))
+                if (durationMs > 0L) {
+                    append("&duration=").append((durationMs / 1000L).toInt())
+                }
+            }
+            httpGetText("https://lrclib.net/api/get?$directParams")?.let { body ->
+                runCatching {
+                    val obj = JSONObject(body)
+                    val synced = obj.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
+                    val plain = obj.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }
+                    synced ?: plain
+                }.getOrNull()?.let { return it }
+            }
+        }
+
+        val query = listOf(title, artist).filter { it.isNotBlank() }.joinToString(" ")
+        val searchBody = httpGetText("https://lrclib.net/api/search?q=${encode(query)}") ?: return null
+        val qtCompact = normalizeCompact(title)
+
+        return runCatching {
+            val array = JSONArray(searchBody)
+            if (array.length() == 0) return null
+
+            var bestSynced: String? = null
+            var bestSyncedDiff = Long.MAX_VALUE
+            var bestPlain: String? = null
+            var bestPlainDiff = Long.MAX_VALUE
+
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                val itemTitleCompact = normalizeCompact(obj.optString("trackName"))
+                val itemDurMs = (obj.optDouble("duration", 0.0) * 1000.0).toLong()
+                val diff = if (durationMs > 0L && itemDurMs > 0L) {
+                    abs(itemDurMs - durationMs)
+                } else {
+                    0L
+                }
+
+                // Khóa an toàn để truy vấn title-only không kéo nhầm lời bài khác
+                val titleOk = itemTitleCompact == qtCompact ||
+                    itemTitleCompact.contains(qtCompact) ||
+                    qtCompact.contains(itemTitleCompact)
+                if (!titleOk) continue
+                if (titleOnly && durationMs > 0L && (itemDurMs <= 0L || diff > LYRIC_MAX_DUR_DIFF_MS)) {
+                    continue
+                }
+                if (!titleOnly && durationMs > 0L && itemDurMs > 0L && diff > 25_000L) {
+                    continue
+                }
+
+                val synced = obj.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
+                if (synced != null && diff < bestSyncedDiff) {
+                    bestSyncedDiff = diff
+                    bestSynced = synced
+                }
+
+                val plain = obj.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }
+                if (plain != null && diff < bestPlainDiff) {
+                    bestPlainDiff = diff
+                    bestPlain = plain
+                }
+            }
+            bestSynced ?: bestPlain
+        }.getOrNull()
+    }
+
+    private fun resolveRedirectUrl(urlStr: String): String {
+        if (!urlStr.startsWith("https://")) return urlStr
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                setRequestProperty("User-Agent", USER_AGENT)
+            }
+            val code = conn.responseCode
+            val loc = conn.getHeaderField("Location")
+            if (code in 300..399 && !loc.isNullOrBlank()) loc else urlStr
+        } catch (_: Exception) {
+            urlStr
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+    private fun httpGetText(urlStr: String): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                connectTimeout = 10_000
+                readTimeout = 12_000
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode in 200..299) {
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun httpGetBytes(urlStr: String, maxBytes: Int): ByteArray? {
+        if (!urlStr.startsWith("https://")) return null
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                connectTimeout = 10_000
+                readTimeout = 12_000
+                setRequestProperty("User-Agent", USER_AGENT)
+            }
+            if (conn.responseCode !in 200..299) return null
+            conn.inputStream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read == -1) break
+                    total += read
+                    if (total > maxBytes) return null
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
     }
 }
