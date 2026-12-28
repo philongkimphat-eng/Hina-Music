@@ -277,10 +277,12 @@ private fun LocalMusicApp() {
             enrichDone = 0
             enrichTotal = targets.size
             var updatedCount = 0
+            var lastHint = ""
 
             try {
                 for (item in targets) {
                     val outcome = MetadataFetcher.enrichTrack(vault, item, forceRefresh)
+                    if (outcome.debugHint.isNotBlank()) lastHint = outcome.debugHint
                     enrichDone += 1
                     if (outcome.updated) {
                         updatedCount += 1
@@ -293,12 +295,16 @@ private fun LocalMusicApp() {
                     }
                     if (targets.size > 1) delay(250L)
                 }
-                val msg = if (updatedCount > 0) {
-                    "Đã cập nhật bìa/tên/lời cho $updatedCount/${targets.size} bài"
-                } else {
-                    "Chưa khớp — mở ⋮ → Sửa / dán link YT-SC"
+                val msg = when {
+                    updatedCount > 0 -> "Đã cập nhật bìa/tên/lời cho $updatedCount/${targets.size} bài"
+                    targets.size == 1 && lastHint.isNotBlank() -> lastHint
+                    else -> "Chưa khớp — mở ⋮ → Sửa / dán link YT-SC"
                 }
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    context,
+                    msg,
+                    if (targets.size == 1 && updatedCount == 0) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                ).show()
             } finally {
                 isEnriching = false
                 enrichJob = null
