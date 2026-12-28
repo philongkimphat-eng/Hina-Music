@@ -21,7 +21,8 @@ data class EnrichOutcome(
     val updated: Boolean,
     val gotCover: Boolean,
     val gotLyrics: Boolean,
-    val gotText: Boolean
+    val gotText: Boolean,
+    val debugHint: String = ""
 )
 
 data class LinkMetadata(
@@ -49,21 +50,28 @@ private data class MetadataMatch(
 )
 
 object MetadataFetcher {
-    private const val USER_AGENT = "LocalMusicAndroid/0.2.1 (https://github.com/localmusic)"
+    private const val USER_AGENT = "LocalMusicAndroid/0.2.2 (https://github.com/localmusic)"
     private const val UNKNOWN_ARTIST = "Không rõ nghệ sĩ"
     private const val MAX_COVER_BYTES = 4 * 1024 * 1024
     private const val MIN_VALID_SCORE = 30
-    private const val MIN_TITLE_ONLY_SCORE = 45
+    private const val MIN_TITLE_ONLY_SCORE = 58
+    private const val TITLE_ONLY_MAX_DUR_DIFF_MS = 18_000L
+    private const val LYRIC_MAX_DUR_DIFF_MS = 15_000L
     private const val MIN_YT_MAXRES_BYTES = 5_000
 
-    private val dashNormalizeRegex = Regex("""\s*[–—−]\s*""")
+    private val dashNormalizeRegex = Regex("""\s*[–—−－‐‑‒]\s*""")
     private val cjkRegex = Regex("""[\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF]""")
     private val junkBracketRegex = Regex(
         """\s*[\(\[（［【](?:official|lyric|lyrics|mv|m/v|music\s*video|audio|visualizer|video|hd|hq|4k|320\s?kbps|128\s?kbps|flac|mp3|vietsub|engsub|karaoke|tv\s*size|full|original|歌ってみた|公式|高音質|歌詞|中文字幕|out\s+on\s+[^\)\]）］】]*|out\s+now[^\)\]）］】]*|available\s+on\s+[^\)\]）］】]*|stream\s+on\s+[^\)\]）］】]*|free\s+download[^\)\]）］】]*|no\s+copyright[^\)\]）］】]*|copyright\s+free[^\)\]）］】]*|ncs\s+release[^\)\]）］】]*)[^\)\]）］】]*[\)\]）］】]""",
         RegexOption.IGNORE_CASE
     )
-    private val anyBracketRegex = Regex("""\s*[\(\[（［【「『][^\)\]）］】」』]*[\)\]）］】」』]""")
+    private val anyBracketRegex = Regex("""\s*[\(\[（［【「『][^\)\]）］】」』\(\[（［【「『]*[\)\]）］】」』]""")
+    private val trailingOpenBracketRegex = Regex("""[\(\[（［【「『].*$""")
     private val bracketCharsOnlyRegex = Regex("""[\(\[（［【「『\)\]）］】」』]""")
+    private val variantNoiseRegex = Regex(
+        """\b(?:karaoke|instrumental|inst|off\s*vocal|music\s*box|orgel|piano|acoustic|guitar\s*cover|cover|nightcore|slowed|sped\s*up|8[\s-]?bit|chiptune|ringtone|tv\s*size|game\s*size|short\s*ver|remix)\b""",
+        RegexOption.IGNORE_CASE
+    )
     private val junkPrefixRegex = Regex(
         """^\s*(?:y2mate\.com\s*[-_]\s*|ytmp3[^\s]*\s*[-_]\s*|snaptik[^\s]*\s*[-_]\s*)""",
         RegexOption.IGNORE_CASE
@@ -99,7 +107,7 @@ object MetadataFetcher {
         return artistMissing ||
             !coverExists ||
             !lyricsExists ||
-            titleLooksDirty(track.title, track.artist) ||
+            titleLooksDirty(track.title) ||
             artistLooksLikeChannel(track.artist)
     }
 
@@ -140,17 +148,22 @@ object MetadataFetcher {
             track.artist.equals(UNKNOWN_ARTIST, ignoreCase = true)
         val coverMissing = vault.coverFile(track)?.exists() != true
         val lyricsMissing = vault.lyricsFile(track)?.exists() != true
-        val dirtyTitle = titleLooksDirty(track.title, track.artist)
+        val dirtyTitle = titleLooksDirty(track.title)
         val noisyArtist = artistLooksLikeChannel(track.artist)
 
         if (!forceRefresh && !artistMissing && !coverMissing && !lyricsMissing && !dirtyTitle && !noisyArtist) {
             return@withContext EnrichOutcome(false, false, false, false)
         }
 
+        val allowVariants = variantNoiseRegex.containsMatchIn(track.title)
         val searchPairs = buildSearchPairs(track.title, track.artist, artistMissing)
         val needMeta = forceRefresh || artistMissing || coverMissing || dirtyTitle || noisyArtist
+
+        var bestSeenScore = -999
         val match = if (needMeta) {
-            findBestMetadata(searchPairs, track.durationMs)
+            findBestMetadata(searchPairs, track.durationMs, allowVariants) { s ->
+                if (s > bestSeenScore) bestSeenScore = s
+            }
         } else {
             null
         }
@@ -182,14 +195,14 @@ object MetadataFetcher {
         }
 
         val lyricCandidates = buildList {
-            if (match != null) add(match.title to match.artist)
-            searchPairs.forEach { add(it.title to it.artist) }
-        }.distinct().take(4)
+            if (match != null) add(SearchPair(match.title, match.artist))
+            addAll(searchPairs)
+        }.distinctBy { "${normalizeCompact(it.title)}|${normalizeCompact(it.artist)}" }.take(8)
 
         var lyrics: String? = null
         if (forceRefresh || lyricsMissing) {
-            for ((lt, la) in lyricCandidates) {
-                lyrics = fetchLyrics(lt, la, track.durationMs)
+            for (cand in lyricCandidates) {
+                lyrics = fetchLyrics(cand.title, cand.artist, track.durationMs, cand.titleOnly)
                 if (!lyrics.isNullOrBlank()) break
             }
         }
@@ -209,7 +222,15 @@ object MetadataFetcher {
             )
             EnrichOutcome(updated = true, gotCover = gotCover, gotLyrics = gotLyrics, gotText = gotText)
         } else {
-            EnrichOutcome(updated = false, gotCover = false, gotLyrics = false, gotText = false)
+            val firstQuery = searchPairs.firstOrNull()?.let {
+                listOf(it.title, it.artist).filter { s -> s.isNotBlank() }.joinToString(" - ")
+            }.orEmpty()
+            val hint = if (bestSeenScore > -999) {
+                "Không đủ khớp ($bestSeenScore đ) cho \"$firstQuery\" — dán link YT/SC nhé"
+            } else {
+                "Không thấy kết quả cho \"$firstQuery\" — dán link YT/SC nhé"
+            }
+            EnrichOutcome(updated = false, gotCover = false, gotLyrics = false, gotText = false, debugHint = hint)
         }
     }
 
@@ -239,7 +260,8 @@ object MetadataFetcher {
                 ?: error("Không lấy được thông tin từ link (chỉ hỗ trợ YouTube / SoundCloud)")
 
             val lyrics = if (vault.lyricsFile(track)?.exists() != true) {
-                fetchLyrics(meta.title, meta.artist, track.durationMs)
+                fetchLyrics(meta.title, meta.artist, track.durationMs, titleOnly = false)
+                    ?: fetchLyrics(meta.title, "", track.durationMs, titleOnly = true)
             } else {
                 null
             }
@@ -348,7 +370,7 @@ object MetadataFetcher {
     private fun splitVideoTitle(rawTitle: String, fallbackArtist: String): Pair<String, String> {
         val cleaned = cleanText(rawTitle)
         val pipeParts = cleaned.split(titleSplitPipeRegex).map { it.trim() }.filter { it.isNotEmpty() }
-        val base = pipeParts.firstOrNull().orEmpty().ifBlank { cleaned }
+        val base = stripAllBrackets(pipeParts.firstOrNull().orEmpty().ifBlank { cleaned })
         val parts = base.split(" - ", limit = 2)
         return if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
             parts[1].trim() to parts[0].trim()
@@ -396,7 +418,7 @@ object MetadataFetcher {
         val result = mutableListOf<SearchPair>()
         val dashParts = coreTitle.split(" - ", limit = 2).map { it.trim() }
 
-        // 1. Nếu tiêu đề có " - ", ưu tiên tách Title/Artist (trị cả "Artist - Title" lẫn "Title - Artist" bị dính tên kênh YouTube)
+        // 1. Khi tiêu đề có " - ", tách hai vế (trị cả "Title - Artist" lẫn "Artist - Title")
         if (dashParts.size == 2 && dashParts[0].isNotBlank() && dashParts[1].isNotBlank()) {
             val left = dashParts[0]
             val right = dashParts[1]
@@ -408,33 +430,44 @@ object MetadataFetcher {
                 primaryArtistNorm.isNotEmpty() && (nLeft == primaryArtistNorm || nLeft.contains(primaryArtistNorm) || primaryArtistNorm.contains(nLeft)) -> {
                     result.add(SearchPair(right, left, extractedFromTitle = true))
                     result.add(SearchPair(left, right, extractedFromTitle = true))
+                    result.add(SearchPair(right, "", extractedFromTitle = true, titleOnly = true))
+                    result.add(SearchPair(left, "", extractedFromTitle = true, titleOnly = true))
                 }
                 primaryArtistNorm.isNotEmpty() && (nRight == primaryArtistNorm || nRight.contains(primaryArtistNorm) || primaryArtistNorm.contains(nRight)) -> {
                     result.add(SearchPair(left, right, extractedFromTitle = true))
                     result.add(SearchPair(right, left, extractedFromTitle = true))
+                    result.add(SearchPair(left, "", extractedFromTitle = true, titleOnly = true))
+                    result.add(SearchPair(right, "", extractedFromTitle = true, titleOnly = true))
                 }
                 else -> {
-                    // Thử cả "Title - Artist" (vd: Tiny Light - Akari Kito) lẫn "Artist - Title"
                     result.add(SearchPair(left, right, extractedFromTitle = true))
                     result.add(SearchPair(right, left, extractedFromTitle = true))
+                    // Cực kỳ quan trọng khi tên nghệ sĩ lưu ở kho Nhật là Kanji còn file là Romaji (vd: Akari Kito vs 鬼頭明里)
+                    result.add(SearchPair(left, "", extractedFromTitle = true, titleOnly = true))
+                    result.add(SearchPair(right, "", extractedFromTitle = true, titleOnly = true))
                 }
             }
         }
 
-        // 2. Ghép coreTitle với từng tên nghệ sĩ sạch (vd: "だれかの心臓になれたなら" + "ユリイ・カノン", rồi + "月詠み")
+        // 2. Ghép coreTitle với từng tên nghệ sĩ sạch
         for (art in artistCandidates.take(2)) {
             result.add(SearchPair(coreTitle, art, extractedFromTitle = false))
         }
 
-        // 3. Dự phòng chỉ tìm bằng tên bài sạch
+        // 3. Dự phòng chỉ tìm bằng coreTitle (khóa chặt thời lượng ±18 giây)
         result.add(SearchPair(coreTitle, "", extractedFromTitle = false, titleOnly = true))
 
-        return result.distinctBy { "${normalizeCompact(it.title)}|${normalizeCompact(it.artist)}" }.take(6)
+        return result
+            .filter { it.title.isNotBlank() }
+            .distinctBy { "${normalizeCompact(it.title)}|${normalizeCompact(it.artist)}" }
+            .take(10)
     }
 
     private fun findBestMetadata(
         pairs: List<SearchPair>,
-        durationMs: Long
+        durationMs: Long,
+        allowVariants: Boolean,
+        onScoreSeen: (Int) -> Unit
     ): MetadataMatch? {
         var bestOverall: MetadataMatch? = null
 
@@ -449,20 +482,17 @@ object MetadataFetcher {
             val isCjk = isLikelyCjk("${pair.title} ${pair.artist}")
             val countries = if (isCjk) listOf("JP", null) else listOf(null, "JP")
 
-            // 1. iTunes Search (ưu tiên JP cho nhạc Nhật / anime / Vocaloid)
+            // 1. iTunes Search (quét cả US & JP, limit=20)
             for (country in countries) {
-                val cand = searchItunes(pair, country, durationMs)
+                val cand = searchItunes(pair, country, durationMs, allowVariants, onScoreSeen)
                 consider(cand)
                 if (bestOverall != null && bestOverall!!.score >= 85 && !bestOverall!!.artworkUrl.isNullOrBlank()) {
                     return bestOverall
                 }
-                if (cand != null && cand.score >= 70 && !cand.artworkUrl.isNullOrBlank()) {
-                    break
-                }
             }
 
-            // 2. Deezer Public API (rất mạnh với indie / lo-fi / anime OST)
-            val deezerCand = searchDeezer(pair, durationMs)
+            // 2. Deezer Public API (limit=20)
+            val deezerCand = searchDeezer(pair, durationMs, allowVariants, onScoreSeen)
             consider(deezerCand)
             if (bestOverall != null && bestOverall!!.score >= 85 && !bestOverall!!.artworkUrl.isNullOrBlank()) {
                 return bestOverall
@@ -473,9 +503,9 @@ object MetadataFetcher {
             return bestOverall
         }
 
-        // 3. MusicBrainz + Cover Art Archive (dự phòng cho Vocaloid / doujin / nhạc hiếm)
-        for (pair in pairs.take(3)) {
-            val mbCand = searchMusicBrainz(pair, durationMs)
+        // 3. MusicBrainz + Cover Art Archive (dự phòng cho Vocaloid / anime OST / doujin)
+        for (pair in pairs.take(4)) {
+            val mbCand = searchMusicBrainz(pair, durationMs, allowVariants, onScoreSeen)
             consider(mbCand)
             if (bestOverall != null && bestOverall!!.score >= 80 && !bestOverall!!.artworkUrl.isNullOrBlank()) {
                 return bestOverall
@@ -488,14 +518,16 @@ object MetadataFetcher {
     private fun searchItunes(
         pair: SearchPair,
         country: String?,
-        targetDurationMs: Long
+        targetDurationMs: Long,
+        allowVariants: Boolean,
+        onScoreSeen: (Int) -> Unit
     ): MetadataMatch? {
         val term = listOf(pair.title, pair.artist).filter { it.isNotBlank() }.joinToString(" ")
         if (term.isBlank()) return null
 
         val countryParam = country?.let { "&country=$it" }.orEmpty()
         val body = httpGetText(
-            "https://itunes.apple.com/search?term=${encode(term)}$countryParam&entity=song&limit=8"
+            "https://itunes.apple.com/search?term=${encode(term)}$countryParam&entity=song&limit=20"
         ) ?: return null
 
         val minScore = if (pair.titleOnly) MIN_TITLE_ONLY_SCORE else MIN_VALID_SCORE
@@ -512,7 +544,8 @@ object MetadataFetcher {
                     .takeIf { it.startsWith("https://") }
                     ?.replace(artworkSizeRegex, "600x600bb")
                 val dur = obj.optLong("trackTimeMillis", 0L)
-                val score = scoreCandidate(pair, targetDurationMs, trackName, artistName, dur)
+                val score = scoreCandidate(pair, targetDurationMs, allowVariants, trackName, artistName, dur)
+                onScoreSeen(score)
                 if (score >= minScore && (best == null || score > best.score)) {
                     best = MetadataMatch(
                         title = trackName,
@@ -531,12 +564,14 @@ object MetadataFetcher {
 
     private fun searchDeezer(
         pair: SearchPair,
-        targetDurationMs: Long
+        targetDurationMs: Long,
+        allowVariants: Boolean,
+        onScoreSeen: (Int) -> Unit
     ): MetadataMatch? {
         val term = listOf(pair.title, pair.artist).filter { it.isNotBlank() }.joinToString(" ")
         if (term.isBlank()) return null
 
-        val body = httpGetText("https://api.deezer.com/search?q=${encode(term)}&limit=8")
+        val body = httpGetText("https://api.deezer.com/search?q=${encode(term)}&limit=20")
             ?: return null
 
         val minScore = if (pair.titleOnly) MIN_TITLE_ONLY_SCORE else MIN_VALID_SCORE
@@ -555,7 +590,8 @@ object MetadataFetcher {
                     album?.optString("cover_medium")?.takeIf { it.startsWith("https://") }
                 ).firstOrNull()
                 val durMs = obj.optLong("duration", 0L) * 1000L
-                val score = scoreCandidate(pair, targetDurationMs, trackName, artistName, durMs)
+                val score = scoreCandidate(pair, targetDurationMs, allowVariants, trackName, artistName, durMs)
+                onScoreSeen(score)
                 if (score >= minScore && (best == null || score > best.score)) {
                     best = MetadataMatch(
                         title = trackName,
@@ -574,7 +610,9 @@ object MetadataFetcher {
 
     private fun searchMusicBrainz(
         pair: SearchPair,
-        targetDurationMs: Long
+        targetDurationMs: Long,
+        allowVariants: Boolean,
+        onScoreSeen: (Int) -> Unit
     ): MetadataMatch? {
         if (pair.title.isBlank()) return null
         val safeTitle = pair.title.replace("\"", "")
@@ -585,7 +623,7 @@ object MetadataFetcher {
                 append(" AND artist:\"").append(safeArtist).append("\"")
             }
         }
-        val body = httpGetText("https://musicbrainz.org/ws/2/recording/?query=${encode(query)}&fmt=json&limit=5")
+        val body = httpGetText("https://musicbrainz.org/ws/2/recording/?query=${encode(query)}&fmt=json&limit=10")
             ?: return null
 
         val minScore = if (pair.titleOnly) MIN_TITLE_ONLY_SCORE else MIN_VALID_SCORE
@@ -610,7 +648,8 @@ object MetadataFetcher {
                         }
                     }
                 }
-                val score = scoreCandidate(pair, targetDurationMs, trackName, artistName, durMs)
+                val score = scoreCandidate(pair, targetDurationMs, allowVariants, trackName, artistName, durMs)
+                onScoreSeen(score)
                 if (score >= minScore && (best == null || score > best.score)) {
                     best = MetadataMatch(
                         title = trackName,
@@ -630,6 +669,7 @@ object MetadataFetcher {
     private fun scoreCandidate(
         pair: SearchPair,
         targetDurationMs: Long,
+        allowVariants: Boolean,
         candTitle: String,
         candArtist: String,
         candDurationMs: Long
@@ -640,12 +680,26 @@ object MetadataFetcher {
         val ctCompact = ct.replace(" ", "")
         if (qtCompact.isEmpty() || ctCompact.isEmpty()) return 0
 
+        // Tìm theo tên bài đơn lẻ: bắt buộc thời lượng khớp sát (±18 giây) để tránh bắt nhầm bài khác
+        if (pair.titleOnly && targetDurationMs > 0L) {
+            if (candDurationMs <= 0L || abs(candDurationMs - targetDurationMs) > TITLE_ONLY_MAX_DUR_DIFF_MS) {
+                return 0
+            }
+        }
+
         var score = 0
         score += when {
             qtCompact == ctCompact -> 50
-            ctCompact.contains(qtCompact) || qtCompact.contains(ctCompact) -> 36
+            ctCompact.contains(qtCompact) || qtCompact.contains(ctCompact) -> {
+                if (pair.titleOnly) 32 else 36
+            }
             isLikelyCjk(qtCompact + ctCompact) -> (charBigramOverlap(qtCompact, ctCompact) * 40).toInt()
             else -> (tokenOverlapRatio(qt, ct) * 35).toInt()
+        }
+
+        // Phạt nặng bản Karaoke / Instrumental / TV Size / Cover nếu file gốc không phải bản đó
+        if (!allowVariants && variantNoiseRegex.containsMatchIn(candTitle)) {
+            score -= 40
         }
 
         val qa = normalizeForMatch(pair.artist)
@@ -657,7 +711,9 @@ object MetadataFetcher {
             when {
                 qaCompact == caCompact -> score += 35
                 caCompact.contains(qaCompact) || qaCompact.contains(caCompact) -> score += 26
-                isLikelyCjk(qaCompact + caCompact) -> {
+                // Không phạt -20 khi khác hệ chữ (vd: Akari Kito vs 鬼頭明里)
+                !isSameScript(qaCompact, caCompact) -> score += 0
+                isLikelyCjk(qaCompact) -> {
                     val sim = charBigramOverlap(qaCompact, caCompact)
                     score += if (sim >= 0.4) (sim * 28).toInt() else -20
                 }
@@ -671,18 +727,19 @@ object MetadataFetcher {
         if (targetDurationMs > 0L && candDurationMs > 0L) {
             val diff = abs(candDurationMs - targetDurationMs)
             score += when {
-                diff <= 3_000L -> 25
-                diff <= 8_000L -> 15
-                diff <= 15_000L -> 8
-                diff > 45_000L -> -20
-                else -> 0
+                diff <= 3_000L -> 35
+                diff <= 8_000L -> 20
+                diff <= 15_000L -> 10
+                diff <= 25_000L -> 0
+                diff > 40_000L -> -30
+                else -> -10
             }
         }
 
         return score
     }
 
-    private fun titleLooksDirty(rawTitle: String, rawArtist: String): Boolean {
+    private fun titleLooksDirty(rawTitle: String): Boolean {
         if (junkPrefixRegex.containsMatchIn(rawTitle) ||
             junkBracketRegex.containsMatchIn(rawTitle) ||
             rawTitle.contains('(') || rawTitle.contains('[') ||
@@ -710,8 +767,12 @@ object MetadataFetcher {
 
     private fun isLikelyCjk(text: String): Boolean = cjkRegex.containsMatchIn(text)
 
+    private fun isSameScript(a: String, b: String): Boolean = isLikelyCjk(a) == isLikelyCjk(b)
+
     private fun cleanText(input: String): String {
         return input
+            .replace('\u00A0', ' ')
+            .replace('\u3000', ' ')
             .replace('_', ' ')
             .let { dashNormalizeRegex.replace(it, " - ") }
             .let { junkPrefixRegex.replace(it, "") }
@@ -722,14 +783,21 @@ object MetadataFetcher {
     }
 
     private fun stripAllBrackets(input: String): String {
-        val stripped = anyBracketRegex.replace(input, " ")
+        var cur = input
+        repeat(4) {
+            val next = anyBracketRegex.replace(cur, " ")
+            if (next == cur) return@repeat
+            cur = next
+        }
+        // Xử lý cả ngoặc mở bị cắt cụt (vd: "Tiny Light - Akari Kito ( Toilet...")
+        val openTrimmed = trailingOpenBracketRegex.replace(cur, " ").trim()
+        if (openTrimmed.length >= 2) {
+            cur = openTrimmed
+        }
+        val cleaned = bracketCharsOnlyRegex.replace(cur, " ")
             .let { multiSpaceRegex.replace(it, " ") }
             .trim()
-        return stripped.ifBlank {
-            bracketCharsOnlyRegex.replace(input, " ")
-                .let { multiSpaceRegex.replace(it, " ") }
-                .trim()
-        }
+        return cleaned.ifBlank { input.trim() }
     }
 
     private fun cleanArtistText(input: String): String {
@@ -762,29 +830,36 @@ object MetadataFetcher {
         return sa.intersect(sb).size.toDouble() / minOf(sa.size, sb.size).toDouble()
     }
 
-    private fun fetchLyrics(title: String, artist: String, durationMs: Long): String? {
+    private fun fetchLyrics(
+        title: String,
+        artist: String,
+        durationMs: Long,
+        titleOnly: Boolean
+    ): String? {
         if (title.isBlank()) return null
 
-        val directParams = buildString {
-            append("track_name=").append(encode(title))
-            if (artist.isNotBlank()) {
+        if (artist.isNotBlank()) {
+            val directParams = buildString {
+                append("track_name=").append(encode(title))
                 append("&artist_name=").append(encode(artist))
+                if (durationMs > 0L) {
+                    append("&duration=").append((durationMs / 1000L).toInt())
+                }
             }
-            if (durationMs > 0L) {
-                append("&duration=").append((durationMs / 1000L).toInt())
+            httpGetText("https://lrclib.net/api/get?$directParams")?.let { body ->
+                runCatching {
+                    val obj = JSONObject(body)
+                    val synced = obj.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
+                    val plain = obj.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }
+                    synced ?: plain
+                }.getOrNull()?.let { return it }
             }
-        }
-        httpGetText("https://lrclib.net/api/get?$directParams")?.let { body ->
-            runCatching {
-                val obj = JSONObject(body)
-                val synced = obj.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
-                val plain = obj.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }
-                synced ?: plain
-            }.getOrNull()?.let { return it }
         }
 
         val query = listOf(title, artist).filter { it.isNotBlank() }.joinToString(" ")
         val searchBody = httpGetText("https://lrclib.net/api/search?q=${encode(query)}") ?: return null
+        val qtCompact = normalizeCompact(title)
+
         return runCatching {
             val array = JSONArray(searchBody)
             if (array.length() == 0) return null
@@ -796,11 +871,24 @@ object MetadataFetcher {
 
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
+                val itemTitleCompact = normalizeCompact(obj.optString("trackName"))
                 val itemDurMs = (obj.optDouble("duration", 0.0) * 1000.0).toLong()
                 val diff = if (durationMs > 0L && itemDurMs > 0L) {
                     abs(itemDurMs - durationMs)
                 } else {
                     0L
+                }
+
+                // Khóa an toàn để truy vấn title-only không kéo nhầm lời bài khác
+                val titleOk = itemTitleCompact == qtCompact ||
+                    itemTitleCompact.contains(qtCompact) ||
+                    qtCompact.contains(itemTitleCompact)
+                if (!titleOk) continue
+                if (titleOnly && durationMs > 0L && (itemDurMs <= 0L || diff > LYRIC_MAX_DUR_DIFF_MS)) {
+                    continue
+                }
+                if (!titleOnly && durationMs > 0L && itemDurMs > 0L && diff > 25_000L) {
+                    continue
                 }
 
                 val synced = obj.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
