@@ -19,7 +19,8 @@ data class Track(
     val coverFileName: String?,
     val durationMs: Long,
     val sizeBytes: Long,
-    val addedAt: Long
+    val addedAt: Long,
+    val lyricsFileName: String? = null
 ) {
     fun toMediaItem(vault: MusicVault): MediaItem {
         val metadataBuilder = MediaMetadata.Builder()
@@ -42,6 +43,7 @@ class MusicVault(context: Context) {
     private val appContext = context.applicationContext
     private val vaultDir = File(appContext.filesDir, "vault").apply { mkdirs() }
     private val coversDir = File(appContext.filesDir, "covers").apply { mkdirs() }
+    private val lyricsDir = File(appContext.filesDir, "lyrics").apply { mkdirs() }
     private val indexFile = File(appContext.filesDir, "tracks.json")
     private val lock = Any()
 
@@ -49,6 +51,15 @@ class MusicVault(context: Context) {
 
     fun coverFile(track: Track): File? =
         track.coverFileName?.let { File(coversDir, it) }
+
+    fun lyricsFile(track: Track): File? =
+        track.lyricsFileName?.let { File(lyricsDir, it) }
+
+    fun loadLyrics(track: Track): String? = synchronized(lock) {
+        val file = lyricsFile(track) ?: return null
+        if (!file.exists()) return null
+        runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+    }
 
     fun loadTracks(): List<Track> = synchronized(lock) {
         if (!indexFile.exists()) return emptyList()
@@ -68,38 +79,82 @@ class MusicVault(context: Context) {
                     },
                     durationMs = obj.optLong("durationMs", 0L),
                     sizeBytes = obj.optLong("sizeBytes", 0L),
-                    addedAt = obj.optLong("addedAt", 0L)
+                    addedAt = obj.optLong("addedAt", 0L),
+                    lyricsFileName = if (obj.isNull("lyricsFileName")) {
+                        null
+                    } else {
+                        obj.optString("lyricsFileName").takeIf { it.isNotBlank() }
+                    }
                 )
             }.filter { File(vaultDir, it.fileName).exists() }
         }.getOrElse { emptyList() }
     }
 
     fun importUris(uris: List<Uri>): Pair<Int, List<Track>> {
-        val current = loadTracks().toMutableList()
-        var importedCount = 0
+        val imported = uris.mapNotNull { uri ->
+            runCatching { importSingleUri(uri) }.getOrNull()
+        }
 
-        for (uri in uris) {
-            val track = runCatching { importSingleUri(uri) }.getOrNull()
-            if (track != null) {
-                current.add(0, track)
-                importedCount++
+        return synchronized(lock) {
+            val current = loadTracks().toMutableList()
+            if (imported.isNotEmpty()) {
+                for (track in imported.asReversed()) {
+                    current.add(0, track)
+                }
+                saveTracks(current)
             }
+            imported.size to current
         }
-
-        if (importedCount > 0) {
-            saveTracks(current)
-        }
-        return importedCount to current
     }
 
-    fun deleteTrack(trackId: String): List<Track> {
+    fun updateTrackMetadata(
+        trackId: String,
+        newTitle: String? = null,
+        newArtist: String? = null,
+        coverBytes: ByteArray? = null,
+        lyricsContent: String? = null
+    ): List<Track> = synchronized(lock) {
+        val current = loadTracks()
+        val idx = current.indexOfFirst { it.id == trackId }
+        if (idx < 0) return current
+        val old = current[idx]
+
+        var updatedCoverName = old.coverFileName
+        if (coverBytes != null && coverBytes.isNotEmpty()) {
+            val coverFile = File(coversDir, "$trackId.img")
+            coverFile.writeBytes(coverBytes)
+            updatedCoverName = coverFile.name
+        }
+
+        var updatedLyricsName = old.lyricsFileName
+        if (!lyricsContent.isNullOrBlank()) {
+            val lrcFile = File(lyricsDir, "$trackId.lrc")
+            lrcFile.writeText(lyricsContent, Charsets.UTF_8)
+            updatedLyricsName = lrcFile.name
+        }
+
+        val updatedTrack = old.copy(
+            title = newTitle?.trim()?.takeIf { it.isNotEmpty() } ?: old.title,
+            artist = newArtist?.trim()?.takeIf { it.isNotEmpty() } ?: old.artist,
+            coverFileName = updatedCoverName,
+            lyricsFileName = updatedLyricsName
+        )
+
+        val mutable = current.toMutableList()
+        mutable[idx] = updatedTrack
+        saveTracks(mutable)
+        mutable
+    }
+
+    fun deleteTrack(trackId: String): List<Track> = synchronized(lock) {
         val current = loadTracks()
         val target = current.firstOrNull { it.id == trackId } ?: return current
         audioFile(target).delete()
         coverFile(target)?.delete()
+        lyricsFile(target)?.delete()
         val updated = current.filterNot { it.id == trackId }
         saveTracks(updated)
-        return updated
+        updated
     }
 
     private fun importSingleUri(uri: Uri): Track? {
@@ -178,6 +233,7 @@ class MusicVault(context: Context) {
                 put("durationMs", track.durationMs)
                 put("sizeBytes", track.sizeBytes)
                 put("addedAt", track.addedAt)
+                put("lyricsFileName", track.lyricsFileName ?: JSONObject.NULL)
             }
             array.put(obj)
         }
