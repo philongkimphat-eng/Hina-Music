@@ -2,9 +2,11 @@ package com.localmusic.player
 
 import android.Manifest
 import android.content.ComponentName
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -12,7 +14,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
@@ -103,17 +105,13 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -130,26 +128,22 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
+import java.io.ByteArrayOutputStream
 import java.time.LocalDate
 import java.time.YearMonth
 import java.util.Locale
 
-private val BgDark = Color(0xFF181825)
-private val SurfaceDark = Color(0xFF1E1E2E)
-private val CardDark = Color(0xFF252538)
-private val CardHighlight = Color(0xFF2B3338)
-private val DividerDark = Color(0xFF313244)
-private val AccentGreen = Color(0xFFA6E3A1)
-private val AccentSoft = Color(0x28A6E3A1)
-private val DangerRed = Color(0xFFF38BA8)
-private val TextPrimary = Color(0xFFCDD6F4)
-private val TextMuted = Color(0xFF9399B2)
-
 private enum class AppTab(val label: String, val icon: ImageVector) {
     LIBRARY("Thư viện", Icons.Rounded.LibraryMusic),
+    PLAYLISTS("Danh sách", Icons.Rounded.QueueMusic),
     NOW_PLAYING("Đang phát", Icons.Rounded.GraphicEq),
-    RECAP("BXH & Recap", Icons.Rounded.BarChart)
+    RECAP("Recap", Icons.Rounded.BarChart)
+}
+
+private enum class PlayerPanelMode(val label: String, val icon: ImageVector) {
+    COVER("Bìa", Icons.Rounded.Image),
+    LYRICS("Lời", Icons.Rounded.Lyrics),
+    QUEUE("Hàng chờ", Icons.Rounded.QueueMusic)
 }
 
 class MainActivity : ComponentActivity() {
@@ -158,12 +152,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = AccentGreen,
-                    onPrimary = BgDark,
-                    background = BgDark,
-                    surface = SurfaceDark,
-                    onBackground = TextPrimary,
-                    onSurface = TextPrimary
+                    primary = Palette.Accent,
+                    onPrimary = Palette.Bg,
+                    background = Palette.Bg,
+                    surface = Palette.Surface,
+                    onBackground = Palette.TextPrimary,
+                    onSurface = Palette.TextPrimary
                 )
             ) {
                 LocalMusicApp()
@@ -178,14 +172,27 @@ private fun LocalMusicApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val vault = remember { MusicVault(context) }
+    val playlistStore = remember { PlaylistStore(context) }
     val stats = remember { ListeningStats(context) }
 
     var selectedTab by remember { mutableStateOf(AppTab.LIBRARY) }
     var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
+    var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var isImporting by remember { mutableStateOf(false) }
-    var trackToDelete by remember { mutableStateOf<Track?>(null) }
     var coverRefreshTick by remember { mutableIntStateOf(0) }
+
+    // Các hộp thoại quản lý bài hát & danh sách phát
+    var trackToDelete by remember { mutableStateOf<Track?>(null) }
+    var trackIdForEdit by remember { mutableStateOf<String?>(null) }
+    var isApplyingLink by remember { mutableStateOf(false) }
+    var trackForPlaylistPicker by remember { mutableStateOf<Track?>(null) }
+    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var pendingTrackForNewPlaylist by remember { mutableStateOf<Track?>(null) }
+    var playlistToRename by remember { mutableStateOf<Playlist?>(null) }
+    var playlistToDelete by remember { mutableStateOf<Playlist?>(null) }
+    var playlistIdForTrackPicker by remember { mutableStateOf<String?>(null) }
 
     // Trạng thái tự động tìm bìa / tên / lời
     var enrichJob by remember { mutableStateOf<Job?>(null) }
@@ -193,24 +200,27 @@ private fun LocalMusicApp() {
     var enrichTotal by remember { mutableIntStateOf(0) }
     var isEnriching by remember { mutableStateOf(false) }
 
-    // Trạng thái MediaController
+    // Trạng thái trình phát & hàng chờ động
     var controller by remember { mutableStateOf<MediaController?>(null) }
     var currentMediaId by remember { mutableStateOf<String?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
-    var shuffleEnabled by remember { mutableStateOf(false) }
-    var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragValue by remember { mutableFloatStateOf(0f) }
 
-    // Trạng thái lời bài hát & hẹn giờ tắt
-    var showLyrics by remember { mutableStateOf(false) }
-    var currentLyricsRaw by remember { mutableStateOf<String?>(null) }
-    var showSleepDialog by remember { mutableStateOf(false) }
+    val queueItems by MusicPlaybackService.queueItems.collectAsState()
+    val currentQueueIndex by MusicPlaybackService.currentQueueIndex.collectAsState()
+    val shuffleEnabled by MusicPlaybackService.customShuffleEnabled.collectAsState()
+    val repeatMode by MusicPlaybackService.repeatModeState.collectAsState()
     val sleepTimerEndEpochMs by MusicPlaybackService.sleepTimerEndEpochMs.collectAsState()
     val stopAfterCurrentTrack by MusicPlaybackService.stopAfterCurrentTrack.collectAsState()
     val statsVersion by MusicPlaybackService.statsVersion.collectAsState()
+
+    // Trạng thái màn hình Đang phát
+    var playerPanelMode by remember { mutableStateOf(PlayerPanelMode.COVER) }
+    var currentLyricsRaw by remember { mutableStateOf<String?>(null) }
+    var showSleepDialog by remember { mutableStateOf(false) }
     var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     // Trạng thái BXH & Recap
@@ -249,7 +259,11 @@ private fun LocalMusicApp() {
                 notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
-        tracks = withContext(Dispatchers.IO) { vault.loadTracks() }
+        val (loadedTracks, loadedPlaylists) = withContext(Dispatchers.IO) {
+            vault.loadTracks() to playlistStore.loadPlaylists()
+        }
+        tracks = loadedTracks
+        playlists = loadedPlaylists
     }
 
     fun startEnrichBatch(targets: List<Track>, forceRefresh: Boolean) {
@@ -273,22 +287,14 @@ private fun LocalMusicApp() {
                         val freshTracks = withContext(Dispatchers.IO) { vault.loadTracks() }
                         tracks = freshTracks
                         coverRefreshTick += 1
-
-                        val updatedTrack = freshTracks.firstOrNull { it.id == item.id }
-                        val mc = controller
-                        if (updatedTrack != null && mc != null && mc.currentMediaItem?.mediaId != updatedTrack.id) {
-                            val queueIdx = (0 until mc.mediaItemCount).firstOrNull {
-                                mc.getMediaItemAt(it).mediaId == updatedTrack.id
-                            }
-                            if (queueIdx != null) {
-                                mc.replaceMediaItem(queueIdx, updatedTrack.toMediaItem(vault))
-                            }
+                        freshTracks.firstOrNull { it.id == item.id }?.let { updatedTrack ->
+                            MusicPlaybackService.updateTrackInQueue(updatedTrack.toMediaItem(vault))
                         }
                     }
                     if (targets.size > 1) delay(250L)
                 }
                 val msg = if (updatedCount > 0) {
-                    "Đã tự cập nhật bìa/tên/lời cho $updatedCount/${targets.size} bài"
+                    "Đã cập nhật bìa/tên/lời cho $updatedCount/${targets.size} bài"
                 } else {
                     "Chưa tìm thấy thông tin mới hơn"
                 }
@@ -327,6 +333,29 @@ private fun LocalMusicApp() {
         }
     }
 
+    val coverPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        val targetId = trackIdForEdit ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val bytes = withContext(Dispatchers.IO) { readCompressedCoverBytes(context, uri) }
+            if (bytes == null) {
+                Toast.makeText(context, "Không thể đọc ảnh đã chọn", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val updatedList = withContext(Dispatchers.IO) {
+                vault.updateTrackMetadata(trackId = targetId, coverBytes = bytes)
+            }
+            tracks = updatedList
+            coverRefreshTick += 1
+            updatedList.firstOrNull { it.id == targetId }?.let { updatedTrack ->
+                MusicPlaybackService.updateTrackInQueue(updatedTrack.toMediaItem(vault))
+            }
+            Toast.makeText(context, "Đã cập nhật ảnh bìa mới", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -355,7 +384,8 @@ private fun LocalMusicApp() {
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)
+                    val raw = context.contentResolver.openInputStream(uri)
+                        ?.bufferedReader(Charsets.UTF_8)
                         ?.use { it.readText() } ?: error("Không thể đọc file backup")
                     stats.importBackupJson(raw)
                 }
@@ -397,14 +427,6 @@ private fun LocalMusicApp() {
                 val dur = activeController?.duration ?: 0L
                 if (dur > 0L) durationMs = dur
             }
-
-            override fun onShuffleModeEnabledChanged(enabled: Boolean) {
-                shuffleEnabled = enabled
-            }
-
-            override fun onRepeatModeChanged(mode: Int) {
-                repeatMode = mode
-            }
         }
 
         controllerFuture.addListener({
@@ -413,8 +435,6 @@ private fun LocalMusicApp() {
                 controller = mc
                 mc.addListener(listener)
                 isPlaying = mc.isPlaying
-                shuffleEnabled = mc.shuffleModeEnabled
-                repeatMode = mc.repeatMode
                 currentMediaId = mc.currentMediaItem?.mediaId
                 positionMs = mc.currentPosition.coerceAtLeast(0L)
                 durationMs = mc.duration.coerceAtLeast(0L)
@@ -425,6 +445,17 @@ private fun LocalMusicApp() {
             activeController?.removeListener(listener)
             MediaController.releaseFuture(controllerFuture)
             controller = null
+        }
+    }
+
+    LaunchedEffect(queueItems, currentQueueIndex) {
+        if (currentQueueIndex in queueItems.indices) {
+            currentMediaId = queueItems[currentQueueIndex].mediaId
+        } else if (queueItems.isEmpty() && controller?.mediaItemCount == 0) {
+            currentMediaId = null
+            isPlaying = false
+            positionMs = 0L
+            durationMs = 0L
         }
     }
 
@@ -480,38 +511,51 @@ private fun LocalMusicApp() {
         }
     }
 
-    fun playAt(index: Int, openPlayer: Boolean = false) {
-        val mc = controller ?: return
-        if (index !in tracks.indices) return
-        val items = tracks.map { it.toMediaItem(vault) }
-        mc.setMediaItems(items, index, 0L)
-        mc.prepare()
-        mc.play()
-        currentMediaId = tracks[index].id
+    fun ensurePlayerReady(): Boolean {
+        if (controller == null) {
+            Toast.makeText(context, "Trình phát đang khởi động, thử lại sau 1 giây", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        return true
+    }
+
+    fun playTrackList(
+        list: List<Track>,
+        startIndex: Int,
+        shuffleOverride: Boolean? = null,
+        openPlayer: Boolean = false
+    ) {
+        if (list.isEmpty() || !ensurePlayerReady()) return
+        val safeIdx = startIndex.coerceIn(0, list.lastIndex)
+        MusicPlaybackService.playTracks(
+            items = list.map { it.toMediaItem(vault) },
+            startIndex = safeIdx,
+            shuffleOverride = shuffleOverride
+        )
+        currentMediaId = list[safeIdx].id
         if (openPlayer) selectedTab = AppTab.NOW_PLAYING
     }
 
-    fun confirmDelete(track: Track) {
+    fun enqueuePlayNext(track: Track) {
+        if (!ensurePlayerReady()) return
+        MusicPlaybackService.playNext(track.toMediaItem(vault))
+        Toast.makeText(context, "Sẽ phát tiếp theo: ${track.title}", Toast.LENGTH_SHORT).show()
+    }
+
+    fun enqueueAddToQueue(track: Track) {
+        if (!ensurePlayerReady()) return
+        MusicPlaybackService.addToQueue(track.toMediaItem(vault))
+        Toast.makeText(context, "Đã thêm vào cuối hàng chờ", Toast.LENGTH_SHORT).show()
+    }
+
+    fun confirmDeleteTrack(track: Track) {
         scope.launch {
-            val updated = withContext(Dispatchers.IO) { vault.deleteTrack(track.id) }
-            tracks = updated
-            controller?.let { mc ->
-                val queueIdx = (0 until mc.mediaItemCount).firstOrNull {
-                    mc.getMediaItemAt(it).mediaId == track.id
-                }
-                if (queueIdx != null) {
-                    mc.removeMediaItem(queueIdx)
-                    if (mc.mediaItemCount == 0) {
-                        mc.stop()
-                        currentMediaId = null
-                        isPlaying = false
-                        positionMs = 0L
-                        durationMs = 0L
-                    } else {
-                        currentMediaId = mc.currentMediaItem?.mediaId
-                    }
-                }
+            val (updatedTracks, updatedPlaylists) = withContext(Dispatchers.IO) {
+                vault.deleteTrack(track.id) to playlistStore.removeTrackFromAll(track.id)
             }
+            tracks = updatedTracks
+            playlists = updatedPlaylists
+            MusicPlaybackService.removeTrackById(track.id)
             Toast.makeText(context, "Đã xóa khỏi két app", Toast.LENGTH_SHORT).show()
         }
     }
@@ -519,33 +563,39 @@ private fun LocalMusicApp() {
     val remainingSleepSec = ((sleepTimerEndEpochMs - nowEpochMs) / 1000L).coerceAtLeast(0L)
     val sleepBadgeText = when {
         stopAfterCurrentTrack -> "Tắt sau bài này"
-        sleepTimerEndEpochMs > nowEpochMs -> "Tắt sau ${formatTime(remainingSleepSec * 1000L)}"
+        sleepTimerEndEpochMs > nowEpochMs -> "Tắt sau ${formatClockTime(remainingSleepSec * 1000L)}"
         else -> null
     }
 
     Scaffold(
-        containerColor = BgDark,
+        containerColor = Palette.Bg,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = SurfaceDark),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Palette.Surface),
                 title = {
                     Column {
                         Text(
                             text = when (selectedTab) {
                                 AppTab.LIBRARY -> "LocalMusic"
+                                AppTab.PLAYLISTS -> "Danh sách phát"
                                 AppTab.NOW_PLAYING -> "Đang phát"
                                 AppTab.RECAP -> "BXH & Recap"
                             },
                             fontWeight = FontWeight.Bold,
                             fontSize = 20.sp,
-                            color = TextPrimary
+                            color = Palette.TextPrimary
                         )
                         val subtitle = when (selectedTab) {
-                            AppTab.LIBRARY -> "${tracks.size} bài • ${formatSize(totalVaultBytes)} trong két kín"
-                            AppTab.NOW_PLAYING -> sleepBadgeText ?: "Phát nền sạch quảng cáo"
+                            AppTab.LIBRARY -> "${tracks.size} bài • ${formatBytesText(totalVaultBytes)} trong két kín"
+                            AppTab.PLAYLISTS -> "${playlists.size} danh sách tự tạo"
+                            AppTab.NOW_PLAYING -> sleepBadgeText ?: if (shuffleEnabled) {
+                                "Trộn ngẫu nhiên không lặp"
+                            } else {
+                                "Phát nền sạch quảng cáo"
+                            }
                             AppTab.RECAP -> recapSummary.periodTitle
                         }
-                        Text(text = subtitle, fontSize = 12.sp, color = TextMuted)
+                        Text(text = subtitle, fontSize = 12.sp, color = Palette.TextMuted)
                     }
                 },
                 actions = {
@@ -558,7 +608,10 @@ private fun LocalMusicApp() {
                                         tr.artist.isBlank() ||
                                             tr.artist.equals("Không rõ nghệ sĩ", ignoreCase = true) ||
                                             vault.coverFile(tr)?.exists() != true ||
-                                            vault.lyricsFile(tr)?.exists() != true
+                                            vault.lyricsFile(tr)?.exists() != true ||
+                                            tr.title.contains(" - ") ||
+                                            tr.title.contains("(") ||
+                                            tr.title.contains("[")
                                     }
                                     startEnrichBatch(targets, forceRefresh = false)
                                 }
@@ -566,16 +619,14 @@ private fun LocalMusicApp() {
                                 Icon(
                                     imageVector = Icons.Rounded.AutoAwesome,
                                     contentDescription = "Tự điền bìa và lời cho các bài thiếu",
-                                    tint = if (isEnriching || tracks.isEmpty()) TextMuted else AccentGreen
+                                    tint = if (isEnriching || tracks.isEmpty()) Palette.TextMuted else Palette.Accent
                                 )
                             }
                         }
                         AppTab.NOW_PLAYING -> {
                             IconButton(
                                 onClick = {
-                                    if (controller == null) {
-                                        Toast.makeText(context, "Hãy phát một bài trước khi hẹn giờ", Toast.LENGTH_SHORT).show()
-                                    } else {
+                                    if (ensurePlayerReady()) {
                                         showSleepDialog = true
                                     }
                                 }
@@ -583,23 +634,37 @@ private fun LocalMusicApp() {
                                 Icon(
                                     imageVector = Icons.Rounded.Bedtime,
                                     contentDescription = "Hẹn giờ tắt",
-                                    tint = if (sleepBadgeText != null) AccentGreen else TextPrimary
+                                    tint = if (sleepBadgeText != null) Palette.Accent else Palette.TextPrimary
                                 )
                             }
                         }
-                        AppTab.RECAP -> Unit
+                        AppTab.PLAYLISTS, AppTab.RECAP -> Unit
                     }
                 }
             )
         },
         floatingActionButton = {
-            if (selectedTab == AppTab.LIBRARY) {
-                FloatingActionButton(
-                    onClick = { importLauncher.launch(arrayOf("audio/*")) },
-                    containerColor = AccentGreen,
-                    contentColor = BgDark
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Nạp nhạc vào két")
+            when {
+                selectedTab == AppTab.LIBRARY -> {
+                    FloatingActionButton(
+                        onClick = { importLauncher.launch(arrayOf("audio/*")) },
+                        containerColor = Palette.Accent,
+                        contentColor = Palette.Bg
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Nạp nhạc vào két")
+                    }
+                }
+                selectedTab == AppTab.PLAYLISTS && selectedPlaylistId == null -> {
+                    FloatingActionButton(
+                        onClick = {
+                            pendingTrackForNewPlaylist = null
+                            showCreatePlaylistDialog = true
+                        },
+                        containerColor = Palette.Accent,
+                        contentColor = Palette.Bg
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Tạo danh sách mới")
+                    }
                 }
             }
         },
@@ -619,20 +684,20 @@ private fun LocalMusicApp() {
                         onNext = { controller?.seekToNextMediaItem() }
                     )
                 }
-                NavigationBar(containerColor = SurfaceDark) {
+                NavigationBar(containerColor = Palette.Surface) {
                     AppTab.entries.forEach { tab ->
                         val active = selectedTab == tab
                         NavigationBarItem(
                             selected = active,
                             onClick = { selectedTab = tab },
                             icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label, fontSize = 11.sp) },
+                            label = { Text(tab.label, fontSize = 11.sp, maxLines = 1) },
                             colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = BgDark,
-                                selectedTextColor = AccentGreen,
-                                indicatorColor = AccentGreen,
-                                unselectedIconColor = TextMuted,
-                                unselectedTextColor = TextMuted
+                                selectedIconColor = Palette.Bg,
+                                selectedTextColor = Palette.Accent,
+                                indicatorColor = Palette.Accent,
+                                unselectedIconColor = Palette.TextMuted,
+                                unselectedTextColor = Palette.TextMuted
                             )
                         )
                     }
@@ -660,23 +725,84 @@ private fun LocalMusicApp() {
                     coverTick = coverRefreshTick,
                     onCancelEnrich = { enrichJob?.cancel() },
                     onImportClick = { importLauncher.launch(arrayOf("audio/*")) },
+                    onPlayAll = { shuffle ->
+                        val source = if (searchQuery.isNotBlank()) filteredTracks else tracks
+                        val startIdx = if (shuffle && source.size > 1) {
+                            (source.indices).random()
+                        } else {
+                            0
+                        }
+                        playTrackList(source, startIdx, shuffleOverride = shuffle)
+                    },
                     onPlayTrack = { track ->
                         val fullIndex = tracks.indexOfFirst { it.id == track.id }
-                        if (fullIndex >= 0) playAt(fullIndex)
+                        if (fullIndex >= 0) playTrackList(tracks, fullIndex, shuffleOverride = null)
                     },
-                    onRefreshTrack = { track ->
-                        startEnrichBatch(listOf(track), forceRefresh = true)
-                    },
+                    onPlayNext = { enqueuePlayNext(it) },
+                    onAddToQueue = { enqueueAddToQueue(it) },
+                    onAddToPlaylist = { trackForPlaylistPicker = it },
+                    onEditTrack = { trackIdForEdit = it.id },
+                    onRefreshTrack = { startEnrichBatch(listOf(it), forceRefresh = true) },
                     onDeleteTrack = { trackToDelete = it }
+                )
+
+                AppTab.PLAYLISTS -> PlaylistsTabContent(
+                    playlists = playlists,
+                    selectedPlaylistId = selectedPlaylistId,
+                    vaultTracks = tracks,
+                    vault = vault,
+                    coverTick = coverRefreshTick,
+                    currentMediaId = currentMediaId,
+                    onSelectPlaylist = { selectedPlaylistId = it },
+                    onCreatePlaylistClick = {
+                        pendingTrackForNewPlaylist = null
+                        showCreatePlaylistDialog = true
+                    },
+                    onRenamePlaylistClick = { playlistToRename = it },
+                    onDeletePlaylistClick = { playlistToDelete = it },
+                    onAddTracksClick = { playlistIdForTrackPicker = it.id },
+                    onPlayPlaylist = { pl, startIdx, shuffleOverride ->
+                        val byId = tracks.associateBy { it.id }
+                        val resolved = pl.trackIds.mapNotNull { byId[it] }
+                        if (resolved.isNotEmpty()) {
+                            val chosenStart = if (shuffleOverride == true && resolved.size > 1) {
+                                (resolved.indices).random()
+                            } else {
+                                startIdx.coerceIn(0, resolved.lastIndex)
+                            }
+                            playTrackList(resolved, chosenStart, shuffleOverride = shuffleOverride)
+                        } else {
+                            Toast.makeText(context, "Danh sách đang trống", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onMoveTrackInPlaylist = { plId, fromIdx, toIdx ->
+                        scope.launch {
+                            playlists = withContext(Dispatchers.IO) {
+                                playlistStore.moveTrack(plId, fromIdx, toIdx)
+                            }
+                        }
+                    },
+                    onRemoveTrackFromPlaylist = { plId, trackId ->
+                        scope.launch {
+                            playlists = withContext(Dispatchers.IO) {
+                                playlistStore.removeTrack(plId, trackId)
+                            }
+                        }
+                    },
+                    onPlayNext = { enqueuePlayNext(it) },
+                    onAddToQueue = { enqueueAddToQueue(it) }
                 )
 
                 AppTab.NOW_PLAYING -> NowPlayingTabContent(
                     track = currentTrack,
                     vault = vault,
+                    vaultTracks = tracks,
                     coverTick = coverRefreshTick,
                     lyricsRaw = currentLyricsRaw,
-                    showLyrics = showLyrics,
-                    onToggleLyrics = { showLyrics = !showLyrics },
+                    panelMode = playerPanelMode,
+                    onChangePanelMode = { playerPanelMode = it },
+                    queueItems = queueItems,
+                    currentQueueIndex = currentQueueIndex,
                     isPlaying = isPlaying,
                     shuffleEnabled = shuffleEnabled,
                     repeatMode = repeatMode,
@@ -706,20 +832,17 @@ private fun LocalMusicApp() {
                     },
                     onPrev = { controller?.seekToPreviousMediaItem() },
                     onNext = { controller?.seekToNextMediaItem() },
-                    onToggleShuffle = {
-                        val mc = controller ?: return@NowPlayingTabContent
-                        mc.shuffleModeEnabled = !mc.shuffleModeEnabled
-                    },
-                    onCycleRepeat = {
-                        val mc = controller ?: return@NowPlayingTabContent
-                        mc.repeatMode = when (mc.repeatMode) {
-                            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-                            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                            else -> Player.REPEAT_MODE_OFF
-                        }
-                    },
+                    onToggleShuffle = { MusicPlaybackService.toggleCustomShuffle() },
+                    onCycleRepeat = { MusicPlaybackService.cycleRepeatMode() },
+                    onJumpToQueueIndex = { MusicPlaybackService.jumpToQueueIndex(it) },
+                    onMoveQueueItem = { from, to -> MusicPlaybackService.moveQueueItem(from, to) },
+                    onRemoveQueueItem = { MusicPlaybackService.removeQueueItem(it) },
+                    onClearUpcomingQueue = { MusicPlaybackService.clearUpcomingQueue() },
                     onRefreshMetadata = {
                         currentTrack?.let { startEnrichBatch(listOf(it), forceRefresh = true) }
+                    },
+                    onEditCurrentTrack = {
+                        currentTrack?.let { trackIdForEdit = it.id }
                     },
                     onOpenSleepTimer = { showSleepDialog = true },
                     onGoToLibrary = { selectedTab = AppTab.LIBRARY }
@@ -771,7 +894,7 @@ private fun LocalMusicApp() {
                     onPlayStatTrack = { stat ->
                         val idx = tracks.indexOfFirst { it.id == stat.trackId }
                         if (idx >= 0) {
-                            playAt(idx, openPlayer = true)
+                            playTrackList(tracks, idx, shuffleOverride = null, openPlayer = true)
                         } else {
                             Toast.makeText(context, "Bài này đã bị xóa khỏi két", Toast.LENGTH_SHORT).show()
                         }
@@ -781,42 +904,234 @@ private fun LocalMusicApp() {
         }
     }
 
+    // ---------- Các hộp thoại (Dialogs) ----------
+
     trackToDelete?.let { pending ->
         AlertDialog(
             onDismissRequest = { trackToDelete = null },
-            containerColor = SurfaceDark,
-            title = { Text("Xóa khỏi két?", color = TextPrimary) },
+            containerColor = Palette.Surface,
+            title = { Text("Xóa khỏi két?", color = Palette.TextPrimary) },
             text = {
                 Text(
-                    "Bài \"${pending.title}\" sẽ bị xóa khỏi bộ nhớ riêng của app. Lịch sử Recap các tháng cũ vẫn được giữ lại.",
-                    color = TextMuted
+                    "Bài \"${pending.title}\" sẽ bị xóa khỏi bộ nhớ riêng của app và mọi danh sách phát. Lịch sử Recap các tháng cũ vẫn được giữ lại.",
+                    color = Palette.TextMuted
                 )
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         trackToDelete = null
-                        confirmDelete(pending)
+                        confirmDeleteTrack(pending)
                     }
-                ) { Text("Xóa", color = DangerRed) }
+                ) { Text("Xóa", color = Palette.Danger) }
             },
             dismissButton = {
                 TextButton(onClick = { trackToDelete = null }) {
-                    Text("Hủy", color = TextPrimary)
+                    Text("Hủy", color = Palette.TextPrimary)
                 }
             }
         )
     }
 
+    trackIdForEdit?.let { editId ->
+        val editTrack = tracks.firstOrNull { it.id == editId }
+        if (editTrack != null) {
+            TrackEditDialog(
+                track = editTrack,
+                vault = vault,
+                coverTick = coverRefreshTick,
+                isApplyingLink = isApplyingLink,
+                onDismiss = {
+                    if (!isApplyingLink) trackIdForEdit = null
+                },
+                onSaveText = { newTitle, newArtist ->
+                    scope.launch {
+                        val updated = withContext(Dispatchers.IO) {
+                            vault.updateTrackMetadata(
+                                trackId = editTrack.id,
+                                newTitle = newTitle,
+                                newArtist = newArtist
+                            )
+                        }
+                        tracks = updated
+                        updated.firstOrNull { it.id == editTrack.id }?.let { fresh ->
+                            MusicPlaybackService.updateTrackInQueue(fresh.toMediaItem(vault))
+                        }
+                        trackIdForEdit = null
+                        Toast.makeText(context, "Đã lưu thông tin bài hát", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onPickCoverImage = {
+                    coverPickerLauncher.launch("image/*")
+                },
+                onApplyLink = { rawUrl ->
+                    scope.launch {
+                        isApplyingLink = true
+                        val result = MetadataFetcher.applyLinkMetadata(vault, editTrack, rawUrl)
+                        isApplyingLink = false
+                        result.onSuccess { meta ->
+                            val updated = withContext(Dispatchers.IO) { vault.loadTracks() }
+                            tracks = updated
+                            coverRefreshTick += 1
+                            updated.firstOrNull { it.id == editTrack.id }?.let { fresh ->
+                                MusicPlaybackService.updateTrackInQueue(fresh.toMediaItem(vault))
+                            }
+                            Toast.makeText(
+                                context,
+                                "Đã lấy tên & ảnh bìa từ ${meta.sourceName}",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            trackIdForEdit = null
+                        }.onFailure { err ->
+                            Toast.makeText(
+                                context,
+                                err.message ?: "Không lấy được thông tin từ link",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+            )
+        } else {
+            trackIdForEdit = null
+        }
+    }
+
+    trackForPlaylistPicker?.let { pickedTrack ->
+        AddToPlaylistDialog(
+            track = pickedTrack,
+            playlists = playlists,
+            onDismiss = { trackForPlaylistPicker = null },
+            onTogglePlaylist = { plId ->
+                scope.launch {
+                    val (added, updated) = withContext(Dispatchers.IO) {
+                        playlistStore.toggleTrack(plId, pickedTrack.id)
+                    }
+                    playlists = updated
+                    Toast.makeText(
+                        context,
+                        if (added) "Đã thêm vào danh sách" else "Đã gỡ khỏi danh sách",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onCreateNewWithTrack = {
+                pendingTrackForNewPlaylist = pickedTrack
+                trackForPlaylistPicker = null
+                showCreatePlaylistDialog = true
+            }
+        )
+    }
+
+    if (showCreatePlaylistDialog) {
+        CreateRenamePlaylistDialog(
+            dialogTitle = "Tạo danh sách phát mới",
+            confirmLabel = "Tạo",
+            initialName = "",
+            onDismiss = {
+                showCreatePlaylistDialog = false
+                pendingTrackForNewPlaylist = null
+            },
+            onConfirm = { name ->
+                val initialIds = listOfNotNull(pendingTrackForNewPlaylist?.id)
+                scope.launch {
+                    playlists = withContext(Dispatchers.IO) {
+                        playlistStore.createPlaylist(name, initialIds)
+                    }
+                    showCreatePlaylistDialog = false
+                    pendingTrackForNewPlaylist = null
+                    Toast.makeText(
+                        context,
+                        if (initialIds.isNotEmpty()) "Đã tạo \"$name\" & thêm bài" else "Đã tạo \"$name\"",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        )
+    }
+
+    playlistToRename?.let { targetPl ->
+        CreateRenamePlaylistDialog(
+            dialogTitle = "Đổi tên danh sách phát",
+            confirmLabel = "Lưu",
+            initialName = targetPl.name,
+            onDismiss = { playlistToRename = null },
+            onConfirm = { newName ->
+                scope.launch {
+                    playlists = withContext(Dispatchers.IO) {
+                        playlistStore.renamePlaylist(targetPl.id, newName)
+                    }
+                    playlistToRename = null
+                }
+            }
+        )
+    }
+
+    playlistToDelete?.let { targetPl ->
+        AlertDialog(
+            onDismissRequest = { playlistToDelete = null },
+            containerColor = Palette.Surface,
+            title = { Text("Xóa danh sách phát?", color = Palette.TextPrimary) },
+            text = {
+                Text(
+                    "Danh sách \"${targetPl.name}\" sẽ bị xóa. Các file nhạc trong két vẫn giữ nguyên.",
+                    color = Palette.TextMuted
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val delId = targetPl.id
+                        playlistToDelete = null
+                        if (selectedPlaylistId == delId) selectedPlaylistId = null
+                        scope.launch {
+                            playlists = withContext(Dispatchers.IO) {
+                                playlistStore.deletePlaylist(delId)
+                            }
+                            Toast.makeText(context, "Đã xóa danh sách phát", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) { Text("Xóa", color = Palette.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { playlistToDelete = null }) {
+                    Text("Hủy", color = Palette.TextPrimary)
+                }
+            }
+        )
+    }
+
+    playlistIdForTrackPicker?.let { plId ->
+        val livePlaylist = playlists.firstOrNull { it.id == plId }
+        if (livePlaylist != null) {
+            AddTracksToPlaylistDialog(
+                playlist = livePlaylist,
+                allTracks = tracks,
+                vault = vault,
+                coverTick = coverRefreshTick,
+                onDismiss = { playlistIdForTrackPicker = null },
+                onToggleTrack = { trackId ->
+                    scope.launch {
+                        val (_, updated) = withContext(Dispatchers.IO) {
+                            playlistStore.toggleTrack(plId, trackId)
+                        }
+                        playlists = updated
+                    }
+                }
+            )
+        } else {
+            playlistIdForTrackPicker = null
+        }
+    }
+
     if (showSleepDialog) {
         AlertDialog(
             onDismissRequest = { showSleepDialog = false },
-            containerColor = SurfaceDark,
-            title = { Text("Hẹn giờ tắt nhạc", color = TextPrimary) },
+            containerColor = Palette.Surface,
+            title = { Text("Hẹn giờ tắt nhạc", color = Palette.TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val options = listOf(15, 30, 45, 60)
-                    options.forEach { min ->
+                    listOf(15, 30, 45, 60).forEach { min ->
                         TextButton(
                             onClick = {
                                 MusicPlaybackService.setStopAfterCurrentTrack(false)
@@ -826,11 +1141,7 @@ private fun LocalMusicApp() {
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = "Sau $min phút",
-                                color = TextPrimary,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            Text("Sau $min phút", color = Palette.TextPrimary, modifier = Modifier.fillMaxWidth())
                         }
                     }
                     TextButton(
@@ -842,13 +1153,13 @@ private fun LocalMusicApp() {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Dừng sau khi hết bài hiện tại",
-                            color = AccentGreen,
+                            "Dừng sau khi hết bài hiện tại",
+                            color = Palette.Accent,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                     if (sleepBadgeText != null) {
-                        HorizontalDivider(color = DividerDark, modifier = Modifier.padding(vertical = 4.dp))
+                        HorizontalDivider(color = Palette.Divider, modifier = Modifier.padding(vertical = 4.dp))
                         TextButton(
                             onClick = {
                                 MusicPlaybackService.cancelSleepTimer()
@@ -857,18 +1168,14 @@ private fun LocalMusicApp() {
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = "Hủy hẹn giờ hiện tại",
-                                color = DangerRed,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            Text("Hủy hẹn giờ hiện tại", color = Palette.Danger, modifier = Modifier.fillMaxWidth())
                         }
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showSleepDialog = false }) {
-                    Text("Đóng", color = TextMuted)
+                    Text("Đóng", color = Palette.TextMuted)
                 }
             }
         )
@@ -890,7 +1197,12 @@ private fun LibraryTabContent(
     coverTick: Int,
     onCancelEnrich: () -> Unit,
     onImportClick: () -> Unit,
+    onPlayAll: (Boolean) -> Unit,
     onPlayTrack: (Track) -> Unit,
+    onPlayNext: (Track) -> Unit,
+    onAddToQueue: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit,
+    onEditTrack: (Track) -> Unit,
     onRefreshTrack: (Track) -> Unit,
     onDeleteTrack: (Track) -> Unit
 ) {
@@ -898,13 +1210,13 @@ private fun LibraryTabContent(
         if (isImporting) {
             LinearProgressIndicator(
                 modifier = Modifier.fillMaxWidth(),
-                color = AccentGreen,
-                trackColor = CardDark
+                color = Palette.Accent,
+                trackColor = Palette.Card
             )
         }
 
         if (isEnriching && enrichTotal > 0) {
-            Surface(color = CardHighlight, modifier = Modifier.fillMaxWidth()) {
+            Surface(color = Palette.CardHighlight, modifier = Modifier.fillMaxWidth()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
@@ -912,17 +1224,17 @@ private fun LibraryTabContent(
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = AccentGreen
+                        color = Palette.Accent
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
                         text = "Đang tự tìm bìa & lời ($enrichDone/$enrichTotal)...",
-                        color = TextPrimary,
+                        color = Palette.TextPrimary,
                         fontSize = 12.sp,
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(onClick = onCancelEnrich) {
-                        Text("Dừng", color = DangerRed, fontSize = 12.sp)
+                        Text("Dừng", color = Palette.Danger, fontSize = 12.sp)
                     }
                 }
             }
@@ -939,20 +1251,20 @@ private fun LibraryTabContent(
                     Icon(
                         imageVector = Icons.Rounded.MusicNote,
                         contentDescription = null,
-                        tint = AccentGreen,
+                        tint = Palette.Accent,
                         modifier = Modifier.size(64.dp)
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
                         text = "Két nhạc đang trống",
-                        color = TextPrimary,
+                        color = Palette.TextPrimary,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Chọn các file nhạc để chép thẳng vào bộ nhớ riêng của app. App sẽ tự kéo tên chuẩn, ảnh bìa và lời bài hát.",
-                        color = TextMuted,
+                        text = "Chọn các file nhạc để chép thẳng vào bộ nhớ riêng của app. App sẽ tự tìm tên chuẩn, ảnh bìa và lời bài hát.",
+                        color = Palette.TextMuted,
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center
                     )
@@ -960,8 +1272,8 @@ private fun LibraryTabContent(
                     Button(
                         onClick = onImportClick,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = AccentGreen,
-                            contentColor = BgDark
+                            containerColor = Palette.Accent,
+                            contentColor = Palette.Bg
                         )
                     ) {
                         Text("Nạp nhạc vào két", fontWeight = FontWeight.SemiBold)
@@ -972,33 +1284,68 @@ private fun LibraryTabContent(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onSearchChange,
-                placeholder = { Text("Tìm bài hát hoặc nghệ sĩ...", color = TextMuted, fontSize = 14.sp) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = TextMuted) },
+                placeholder = { Text("Tìm bài hát hoặc nghệ sĩ...", color = Palette.TextMuted, fontSize = 14.sp) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Palette.TextMuted) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Xóa", tint = TextMuted)
+                            Icon(Icons.Rounded.Close, contentDescription = "Xóa", tint = Palette.TextMuted)
                         }
                     }
                 },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = AccentGreen,
-                    unfocusedBorderColor = DividerDark,
-                    focusedContainerColor = SurfaceDark,
-                    unfocusedContainerColor = SurfaceDark,
-                    focusedTextColor = TextPrimary,
-                    unfocusedTextColor = TextPrimary
+                    focusedBorderColor = Palette.Accent,
+                    unfocusedBorderColor = Palette.Divider,
+                    focusedContainerColor = Palette.Surface,
+                    unfocusedContainerColor = Palette.Surface,
+                    focusedTextColor = Palette.TextPrimary,
+                    unfocusedTextColor = Palette.TextPrimary
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             )
 
+            if (filteredTracks.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                ) {
+                    Button(
+                        onClick = { onPlayAll(false) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Palette.Accent,
+                            contentColor = Palette.Bg
+                        ),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Phát theo hàng", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { onPlayAll(true) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Shuffle,
+                            contentDescription = null,
+                            tint = Palette.Accent,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Trộn không lặp", color = Palette.TextPrimary, fontSize = 13.sp)
+                    }
+                }
+            }
+
             if (filteredTracks.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Không tìm thấy bài phù hợp", color = TextMuted, fontSize = 14.sp)
+                    Text("Không tìm thấy bài phù hợp", color = Palette.TextMuted, fontSize = 14.sp)
                 }
             } else {
                 LazyColumn(
@@ -1015,11 +1362,11 @@ private fun LibraryTabContent(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (isCurrent) CardHighlight else CardDark)
+                                .background(if (isCurrent) Palette.CardHighlight else Palette.Card)
                                 .clickable { onPlayTrack(track) }
                                 .padding(10.dp)
                         ) {
-                            TrackCover(
+                            SharedTrackCover(
                                 coverFile = vault.coverFile(track),
                                 sizeDp = 50,
                                 refreshTick = coverTick
@@ -1028,7 +1375,7 @@ private fun LibraryTabContent(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = track.title,
-                                    color = if (isCurrent) AccentGreen else TextPrimary,
+                                    color = if (isCurrent) Palette.Accent else Palette.TextPrimary,
                                     fontWeight = FontWeight.Medium,
                                     fontSize = 15.sp,
                                     maxLines = 1,
@@ -1037,8 +1384,8 @@ private fun LibraryTabContent(
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = "${track.artist} • ${formatTime(track.durationMs)}",
-                                        color = TextMuted,
+                                        text = "${track.artist} • ${formatClockTime(track.durationMs)}",
+                                        color = Palette.TextMuted,
                                         fontSize = 12.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -1049,10 +1396,15 @@ private fun LibraryTabContent(
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(4.dp))
-                                                .background(AccentSoft)
+                                                .background(Palette.AccentSoft)
                                                 .padding(horizontal = 4.dp, vertical = 1.dp)
                                         ) {
-                                            Text("LRC", color = AccentGreen, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                "LRC",
+                                                color = Palette.Accent,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
                                         }
                                     }
                                 }
@@ -1062,30 +1414,58 @@ private fun LibraryTabContent(
                                     Icon(
                                         imageVector = Icons.Rounded.MoreVert,
                                         contentDescription = "Tùy chọn bài hát",
-                                        tint = TextMuted
+                                        tint = Palette.TextMuted
                                     )
                                 }
                                 DropdownMenu(
                                     expanded = menuExpanded,
                                     onDismissRequest = { menuExpanded = false },
-                                    containerColor = SurfaceDark
+                                    containerColor = Palette.Surface
                                 ) {
                                     DropdownMenuItem(
-                                        text = { Text("Phát ngay", color = TextPrimary) },
+                                        text = { Text("Phát ngay", color = Palette.TextPrimary) },
                                         onClick = {
                                             menuExpanded = false
                                             onPlayTrack(track)
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Tìm lại bìa & lời", color = TextPrimary) },
+                                        text = { Text("Phát tiếp theo", color = Palette.TextPrimary) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onPlayNext(track)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Thêm vào hàng chờ", color = Palette.TextPrimary) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onAddToQueue(track)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Thêm vào danh sách phát", color = Palette.TextPrimary) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onAddToPlaylist(track)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Sửa tên / bìa / link YT-SC", color = Palette.Accent) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onEditTrack(track)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Tìm lại bìa & lời tự động", color = Palette.TextPrimary) },
                                         onClick = {
                                             menuExpanded = false
                                             onRefreshTrack(track)
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Xóa khỏi két", color = DangerRed) },
+                                        text = { Text("Xóa khỏi két", color = Palette.Danger) },
                                         onClick = {
                                             menuExpanded = false
                                             onDeleteTrack(track)
@@ -1105,10 +1485,13 @@ private fun LibraryTabContent(
 private fun NowPlayingTabContent(
     track: Track?,
     vault: MusicVault,
+    vaultTracks: List<Track>,
     coverTick: Int,
     lyricsRaw: String?,
-    showLyrics: Boolean,
-    onToggleLyrics: () -> Unit,
+    panelMode: PlayerPanelMode,
+    onChangePanelMode: (PlayerPanelMode) -> Unit,
+    queueItems: List<QueueEntry>,
+    currentQueueIndex: Int,
     isPlaying: Boolean,
     shuffleEnabled: Boolean,
     repeatMode: Int,
@@ -1126,7 +1509,12 @@ private fun NowPlayingTabContent(
     onNext: () -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
+    onJumpToQueueIndex: (Int) -> Unit,
+    onMoveQueueItem: (Int, Int) -> Unit,
+    onRemoveQueueItem: (Int) -> Unit,
+    onClearUpcomingQueue: () -> Unit,
     onRefreshMetadata: () -> Unit,
+    onEditCurrentTrack: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onGoToLibrary: () -> Unit
 ) {
@@ -1141,15 +1529,23 @@ private fun NowPlayingTabContent(
                 Icon(
                     imageVector = Icons.Rounded.GraphicEq,
                     contentDescription = null,
-                    tint = AccentGreen,
+                    tint = Palette.Accent,
                     modifier = Modifier.size(64.dp)
                 )
                 Spacer(modifier = Modifier.height(14.dp))
-                Text("Chưa có bài nào đang phát", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Chưa có bài nào đang phát",
+                    color = Palette.TextPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
                 Spacer(modifier = Modifier.height(16.dp))
                 Button(
                     onClick = onGoToLibrary,
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgDark)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Palette.Accent,
+                        contentColor = Palette.Bg
+                    )
                 ) {
                     Text("Chọn bài từ thư viện", fontWeight = FontWeight.SemiBold)
                 }
@@ -1167,8 +1563,8 @@ private fun NowPlayingTabContent(
     }
     val lyricListState = rememberLazyListState()
 
-    LaunchedEffect(activeLyricIndex, showLyrics) {
-        if (showLyrics && activeLyricIndex >= 0 && activeLyricIndex < syncedLines.size) {
+    LaunchedEffect(activeLyricIndex, panelMode) {
+        if (panelMode == PlayerPanelMode.LYRICS && activeLyricIndex >= 0 && activeLyricIndex < syncedLines.size) {
             lyricListState.animateScrollToItem((activeLyricIndex - 1).coerceAtLeast(0))
         }
     }
@@ -1180,109 +1576,171 @@ private fun NowPlayingTabContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 20.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Khu vực Ảnh bìa / Lời bài hát
+        // Thanh chuyển nhanh: Bìa / Lời / Hàng chờ
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(bottom = 12.dp)
+        ) {
+            PlayerPanelMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = panelMode == mode,
+                    onClick = { onChangePanelMode(mode) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = mode.icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        val label = if (mode == PlayerPanelMode.QUEUE && queueItems.isNotEmpty()) {
+                            "${mode.label} (${queueItems.size})"
+                        } else {
+                            mode.label
+                        }
+                        Text(label, fontSize = 12.sp)
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = Palette.Accent,
+                        selectedLabelColor = Palette.Bg,
+                        selectedLeadingIconColor = Palette.Bg,
+                        containerColor = Palette.Card,
+                        labelColor = Palette.TextPrimary,
+                        iconColor = Palette.TextMuted
+                    )
+                )
+            }
+        }
+
+        // Khu vực hiển thị chính
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
             contentAlignment = Alignment.Center
         ) {
-            if (!showLyrics) {
-                TrackCover(
-                    coverFile = vault.coverFile(track),
-                    sizeDp = 300,
-                    refreshTick = coverTick,
-                    modifier = Modifier
-                        .fillMaxWidth(0.84f)
-                        .aspectRatio(1f)
-                )
-            } else {
-                Surface(
-                    color = CardDark,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    when {
-                        syncedLines.isNotEmpty() -> {
-                            LazyColumn(
-                                state = lyricListState,
-                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 28.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                itemsIndexed(syncedLines) { idx, line ->
-                                    val isCurrentLine = idx == activeLyricIndex
-                                    Text(
-                                        text = line.text,
-                                        color = if (isCurrentLine) AccentGreen else TextMuted,
-                                        fontSize = if (isCurrentLine) 19.sp else 15.sp,
-                                        fontWeight = if (isCurrentLine) FontWeight.Bold else FontWeight.Normal,
-                                        lineHeight = 25.sp,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable { onSeekTo(line.timeMs) }
-                                            .padding(vertical = 4.dp, horizontal = 4.dp)
-                                    )
+            when (panelMode) {
+                PlayerPanelMode.COVER -> {
+                    SharedTrackCover(
+                        coverFile = vault.coverFile(track),
+                        sizeDp = 300,
+                        refreshTick = coverTick,
+                        modifier = Modifier
+                            .fillMaxWidth(0.84f)
+                            .aspectRatio(1f)
+                    )
+                }
+
+                PlayerPanelMode.LYRICS -> {
+                    Surface(
+                        color = Palette.Card,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        when {
+                            syncedLines.isNotEmpty() -> {
+                                LazyColumn(
+                                    state = lyricListState,
+                                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 28.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    itemsIndexed(syncedLines) { idx, line ->
+                                        val isCurrentLine = idx == activeLyricIndex
+                                        Text(
+                                            text = line.text,
+                                            color = if (isCurrentLine) Palette.Accent else Palette.TextMuted,
+                                            fontSize = if (isCurrentLine) 19.sp else 15.sp,
+                                            fontWeight = if (isCurrentLine) FontWeight.Bold else FontWeight.Normal,
+                                            lineHeight = 25.sp,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { onSeekTo(line.timeMs) }
+                                                .padding(vertical = 4.dp, horizontal = 4.dp)
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        !lyricsRaw.isNullOrBlank() -> {
-                            Text(
-                                text = lyricsRaw,
-                                color = TextPrimary,
-                                fontSize = 15.sp,
-                                lineHeight = 24.sp,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(20.dp)
-                            )
-                        }
-                        else -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Icon(Icons.Rounded.Lyrics, contentDescription = null, tint = TextMuted, modifier = Modifier.size(44.dp))
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text("Chưa có lời bài hát", color = TextMuted, fontSize = 14.sp)
-                                Spacer(modifier = Modifier.height(12.dp))
-                                OutlinedButton(
-                                    enabled = !isEnriching,
-                                    onClick = onRefreshMetadata
+                            !lyricsRaw.isNullOrBlank() -> {
+                                Text(
+                                    text = lyricsRaw,
+                                    color = Palette.TextPrimary,
+                                    fontSize = 15.sp,
+                                    lineHeight = 24.sp,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(20.dp)
+                                )
+                            }
+                            else -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
                                 ) {
-                                    Text("Tìm bìa & lời ngay", color = AccentGreen)
+                                    Icon(
+                                        Icons.Rounded.Lyrics,
+                                        contentDescription = null,
+                                        tint = Palette.TextMuted,
+                                        modifier = Modifier.size(44.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text("Chưa có lời bài hát", color = Palette.TextMuted, fontSize = 14.sp)
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    OutlinedButton(
+                                        enabled = !isEnriching,
+                                        onClick = onRefreshMetadata
+                                    ) {
+                                        Text("Tìm bìa & lời ngay", color = Palette.Accent)
+                                    }
                                 }
                             }
                         }
                     }
                 }
+
+                PlayerPanelMode.QUEUE -> {
+                    QueuePanelContent(
+                        queueItems = queueItems,
+                        currentQueueIndex = currentQueueIndex,
+                        vaultTracks = vaultTracks,
+                        vault = vault,
+                        coverTick = coverTick,
+                        shuffleEnabled = shuffleEnabled,
+                        onJumpTo = onJumpToQueueIndex,
+                        onMoveItem = onMoveQueueItem,
+                        onRemoveItem = onRemoveQueueItem,
+                        onClearUpcoming = onClearUpcomingQueue
+                    )
+                }
             }
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         Text(
             text = track.title,
-            color = TextPrimary,
-            fontSize = 22.sp,
+            color = Palette.TextPrimary,
+            fontSize = 21.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onEditCurrentTrack() }
         )
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(3.dp))
         Text(
             text = track.artist,
-            color = TextMuted,
+            color = Palette.TextMuted,
             fontSize = 14.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1290,18 +1748,17 @@ private fun NowPlayingTabContent(
             modifier = Modifier.fillMaxWidth()
         )
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        // Thanh tua nhạc
         Slider(
             value = shownPosition.coerceIn(0f, maxRange),
             onValueChange = onDragStartOrChange,
             onValueChangeFinished = onDragFinish,
             valueRange = 0f..maxRange,
             colors = SliderDefaults.colors(
-                thumbColor = AccentGreen,
-                activeTrackColor = AccentGreen,
-                inactiveTrackColor = DividerDark
+                thumbColor = Palette.Accent,
+                activeTrackColor = Palette.Accent,
+                inactiveTrackColor = Palette.Divider
             ),
             modifier = Modifier.fillMaxWidth()
         )
@@ -1309,13 +1766,12 @@ private fun NowPlayingTabContent(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(formatTime(shownPosition.toLong()), color = TextMuted, fontSize = 12.sp)
-            Text(formatTime(effectiveDuration), color = TextMuted, fontSize = 12.sp)
+            Text(formatClockTime(shownPosition.toLong()), color = Palette.TextMuted, fontSize = 12.sp)
+            Text(formatClockTime(effectiveDuration), color = Palette.TextMuted, fontSize = 12.sp)
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
-        // Hàng điều khiển chính
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1324,15 +1780,15 @@ private fun NowPlayingTabContent(
             IconButton(onClick = onToggleShuffle) {
                 Icon(
                     imageVector = Icons.Rounded.Shuffle,
-                    contentDescription = "Trộn bài",
-                    tint = if (shuffleEnabled) AccentGreen else TextMuted
+                    contentDescription = "Trộn ngẫu nhiên không lặp",
+                    tint = if (shuffleEnabled) Palette.Accent else Palette.TextMuted
                 )
             }
             IconButton(onClick = onPrev) {
                 Icon(
                     imageVector = Icons.Rounded.SkipPrevious,
                     contentDescription = "Bài trước",
-                    tint = TextPrimary,
+                    tint = Palette.TextPrimary,
                     modifier = Modifier.size(34.dp)
                 )
             }
@@ -1340,10 +1796,10 @@ private fun NowPlayingTabContent(
                 onClick = onTogglePlay,
                 shape = CircleShape,
                 colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = AccentGreen,
-                    contentColor = BgDark
+                    containerColor = Palette.Accent,
+                    contentColor = Palette.Bg
                 ),
-                modifier = Modifier.size(64.dp)
+                modifier = Modifier.size(62.dp)
             ) {
                 Icon(
                     imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -1355,7 +1811,7 @@ private fun NowPlayingTabContent(
                 Icon(
                     imageVector = Icons.Rounded.SkipNext,
                     contentDescription = "Bài kế tiếp",
-                    tint = TextPrimary,
+                    tint = Palette.TextPrimary,
                     modifier = Modifier.size(34.dp)
                 )
             }
@@ -1366,28 +1822,27 @@ private fun NowPlayingTabContent(
                     } else {
                         Icons.Rounded.Repeat
                     },
-                    contentDescription = "Lặp lại",
-                    tint = if (repeatMode != Player.REPEAT_MODE_OFF) AccentGreen else TextMuted
+                    contentDescription = "Chế độ lặp lại",
+                    tint = if (repeatMode != Player.REPEAT_MODE_OFF) Palette.Accent else Palette.TextMuted
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
-        // Hàng nút phụ: Bìa/Lời, Tìm lại metadata, Hẹn giờ tắt
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
-            TextButton(onClick = onToggleLyrics) {
+            TextButton(onClick = onEditCurrentTrack) {
                 Icon(
-                    imageVector = if (showLyrics) Icons.Rounded.Image else Icons.Rounded.Lyrics,
+                    imageVector = Icons.Rounded.Image,
                     contentDescription = null,
-                    tint = AccentGreen,
-                    modifier = Modifier.size(18.dp)
+                    tint = Palette.Accent,
+                    modifier = Modifier.size(17.dp)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (showLyrics) "Xem bìa" else "Lời nhạc", color = TextPrimary, fontSize = 13.sp)
+                Spacer(modifier = Modifier.width(5.dp))
+                Text("Sửa / Link", color = Palette.TextPrimary, fontSize = 12.sp)
             }
             TextButton(
                 enabled = !isEnriching,
@@ -1396,21 +1851,21 @@ private fun NowPlayingTabContent(
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
                     contentDescription = null,
-                    tint = if (isEnriching) TextMuted else AccentGreen,
-                    modifier = Modifier.size(18.dp)
+                    tint = if (isEnriching) Palette.TextMuted else Palette.Accent,
+                    modifier = Modifier.size(17.dp)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Tìm bìa/lời", color = if (isEnriching) TextMuted else TextPrimary, fontSize = 13.sp)
+                Spacer(modifier = Modifier.width(5.dp))
+                Text("Tìm lại", color = if (isEnriching) Palette.TextMuted else Palette.TextPrimary, fontSize = 12.sp)
             }
             TextButton(onClick = onOpenSleepTimer) {
                 Icon(
                     imageVector = Icons.Rounded.Bedtime,
                     contentDescription = null,
-                    tint = if (sleepBadgeText != null) AccentGreen else TextMuted,
-                    modifier = Modifier.size(18.dp)
+                    tint = if (sleepBadgeText != null) Palette.Accent else Palette.TextMuted,
+                    modifier = Modifier.size(17.dp)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (sleepBadgeText != null) "Hẹn bật" else "Hẹn tắt", color = TextPrimary, fontSize = 13.sp)
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(if (sleepBadgeText != null) "Hẹn bật" else "Hẹn tắt", color = Palette.TextPrimary, fontSize = 12.sp)
             }
         }
     }
@@ -1449,10 +1904,10 @@ private fun RecapTabContent(
                         onClick = { onSelectPeriod(period) },
                         label = { Text(period.label) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = AccentGreen,
-                            selectedLabelColor = BgDark,
-                            containerColor = CardDark,
-                            labelColor = TextPrimary
+                            selectedContainerColor = Palette.Accent,
+                            selectedLabelColor = Palette.Bg,
+                            containerColor = Palette.Card,
+                            labelColor = Palette.TextPrimary
                         )
                     )
                 }
@@ -1466,7 +1921,7 @@ private fun RecapTabContent(
                 } else {
                     selectedYear < LocalDate.now().year
                 }
-                Surface(color = CardDark, shape = RoundedCornerShape(12.dp)) {
+                Surface(color = Palette.Card, shape = RoundedCornerShape(12.dp)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1477,7 +1932,7 @@ private fun RecapTabContent(
                         IconButton(onClick = {
                             if (statsPeriod == StatsPeriod.MONTH) onChangeMonth(-1) else onChangeYear(-1)
                         }) {
-                            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Trước", tint = TextPrimary)
+                            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Trước", tint = Palette.TextPrimary)
                         }
                         Text(
                             text = if (statsPeriod == StatsPeriod.MONTH) {
@@ -1485,7 +1940,7 @@ private fun RecapTabContent(
                             } else {
                                 "Năm $selectedYear"
                             },
-                            color = TextPrimary,
+                            color = Palette.TextPrimary,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 15.sp
                         )
@@ -1498,7 +1953,7 @@ private fun RecapTabContent(
                             Icon(
                                 Icons.Rounded.ChevronRight,
                                 contentDescription = "Sau",
-                                tint = if (canGoNext) TextPrimary else DividerDark
+                                tint = if (canGoNext) Palette.TextPrimary else Palette.Divider
                             )
                         }
                     }
@@ -1509,7 +1964,7 @@ private fun RecapTabContent(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    StatBox("THỜI GIAN NGHE", formatListenDuration(recap.totalListenedMs), Modifier.weight(1f))
+                    StatBox("THỜI GIAN NGHE", formatListenText(recap.totalListenedMs), Modifier.weight(1f))
                     StatBox("LƯỢT NGHE HỢP LỆ", "${recap.totalValidPlays} lượt", Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1518,7 +1973,7 @@ private fun RecapTabContent(
                 }
                 Text(
                     text = "Chỉ tính 1 lượt hợp lệ khi nghe ≥ 30 giây hoặc ≥ 50% thời lượng bài (${recap.uniqueTracks} bài khác nhau).",
-                    color = TextMuted,
+                    color = Palette.TextMuted,
                     fontSize = 11.sp
                 )
             }
@@ -1529,25 +1984,42 @@ private fun RecapTabContent(
                 Button(
                     enabled = !isExporting,
                     onClick = onExportCard,
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgDark),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Palette.Accent,
+                        contentColor = Palette.Bg
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     if (isExporting) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = BgDark)
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Palette.Bg
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
                     }
                     Text("Xuất ảnh thẻ Recap 9:16 vào Thư viện", fontWeight = FontWeight.SemiBold)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(onClick = onBackupJson, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Rounded.FileUpload, contentDescription = null, tint = AccentGreen, modifier = Modifier.size(16.dp))
+                        Icon(
+                            Icons.Rounded.FileUpload,
+                            contentDescription = null,
+                            tint = Palette.Accent,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Sao lưu JSON", color = TextPrimary, fontSize = 12.sp)
+                        Text("Sao lưu JSON", color = Palette.TextPrimary, fontSize = 12.sp)
                     }
                     OutlinedButton(onClick = onRestoreJson, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Rounded.FileDownload, contentDescription = null, tint = AccentGreen, modifier = Modifier.size(16.dp))
+                        Icon(
+                            Icons.Rounded.FileDownload,
+                            contentDescription = null,
+                            tint = Palette.Accent,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Khôi phục JSON", color = TextPrimary, fontSize = 12.sp)
+                        Text("Khôi phục JSON", color = Palette.TextPrimary, fontSize = 12.sp)
                     }
                 }
             }
@@ -1556,7 +2028,7 @@ private fun RecapTabContent(
         item {
             Text(
                 text = "TOP BÀI HÁT NGHE NHIỀU NHẤT",
-                color = AccentGreen,
+                color = Palette.Accent,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.8.sp,
@@ -1566,10 +2038,10 @@ private fun RecapTabContent(
 
         if (recap.topTracks.isEmpty()) {
             item {
-                Surface(color = CardDark, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Surface(color = Palette.Card, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                     Text(
                         text = "Chưa có lượt nghe hợp lệ trong giai đoạn này. Cứ nghe nhạc như bình thường, hệ thống sẽ tự thống kê ở nền.",
-                        color = TextMuted,
+                        color = Palette.TextMuted,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(16.dp)
                     )
@@ -1583,19 +2055,19 @@ private fun RecapTabContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(CardDark)
+                        .background(Palette.Card)
                         .clickable { onPlayStatTrack(stat) }
                         .padding(10.dp)
                 ) {
                     Text(
                         text = "#${idx + 1}",
-                        color = if (idx < 3) AccentGreen else TextMuted,
+                        color = if (idx < 3) Palette.Accent else Palette.TextMuted,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.width(34.dp)
                     )
-                    TrackCover(
+                    SharedTrackCover(
                         coverFile = liveTrack?.let { vault.coverFile(it) },
                         sizeDp = 44,
                         refreshTick = coverTick
@@ -1604,7 +2076,7 @@ private fun RecapTabContent(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = stat.title,
-                            color = TextPrimary,
+                            color = Palette.TextPrimary,
                             fontWeight = FontWeight.Medium,
                             fontSize = 14.sp,
                             maxLines = 1,
@@ -1612,15 +2084,20 @@ private fun RecapTabContent(
                         )
                         Text(
                             text = if (stat.isInVault) stat.artist else "${stat.artist} • Đã xóa khỏi két",
-                            color = TextMuted,
+                            color = Palette.TextMuted,
                             fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text("${stat.playCount} lượt", color = AccentGreen, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                        Text(formatListenDuration(stat.totalListenedMs), color = TextMuted, fontSize = 11.sp)
+                        Text(
+                            "${stat.playCount} lượt",
+                            color = Palette.Accent,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
+                        )
+                        Text(formatListenText(stat.totalListenedMs), color = Palette.TextMuted, fontSize = 11.sp)
                     }
                 }
             }
@@ -1630,7 +2107,7 @@ private fun RecapTabContent(
             item {
                 Text(
                     text = "TOP NGHỆ SĨ",
-                    color = AccentGreen,
+                    color = Palette.Accent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.8.sp,
@@ -1643,18 +2120,18 @@ private fun RecapTabContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(CardDark)
+                        .background(Palette.Card)
                         .padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
                     Text(
                         text = "${idx + 1}.",
-                        color = if (idx < 3) AccentGreen else TextMuted,
+                        color = if (idx < 3) Palette.Accent else Palette.TextMuted,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.width(26.dp)
                     )
                     Text(
                         text = artist.artist,
-                        color = TextPrimary,
+                        color = Palette.TextPrimary,
                         fontWeight = FontWeight.Medium,
                         fontSize = 14.sp,
                         maxLines = 1,
@@ -1662,8 +2139,8 @@ private fun RecapTabContent(
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "${artist.playCount} lượt • ${formatListenDuration(artist.totalListenedMs)}",
-                        color = TextMuted,
+                        text = "${artist.playCount} lượt • ${formatListenText(artist.totalListenedMs)}",
+                        color = Palette.TextMuted,
                         fontSize = 12.sp
                     )
                 }
@@ -1683,23 +2160,23 @@ private fun MiniPlayerBar(
     onNext: () -> Unit
 ) {
     Surface(
-        color = CardDark,
+        color = Palette.Card,
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onOpen() }
     ) {
         Column {
-            HorizontalDivider(color = DividerDark, thickness = 1.dp)
+            HorizontalDivider(color = Palette.Divider, thickness = 1.dp)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                TrackCover(coverFile = vault.coverFile(track), sizeDp = 42, refreshTick = coverTick)
+                SharedTrackCover(coverFile = vault.coverFile(track), sizeDp = 42, refreshTick = coverTick)
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = track.title,
-                        color = TextPrimary,
+                        color = Palette.TextPrimary,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -1707,7 +2184,7 @@ private fun MiniPlayerBar(
                     )
                     Text(
                         text = track.artist,
-                        color = TextMuted,
+                        color = Palette.TextMuted,
                         fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1717,11 +2194,11 @@ private fun MiniPlayerBar(
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (isPlaying) "Tạm dừng" else "Phát",
-                        tint = AccentGreen
+                        tint = Palette.Accent
                     )
                 }
                 IconButton(onClick = onNext) {
-                    Icon(Icons.Rounded.SkipNext, contentDescription = "Bài tiếp theo", tint = TextPrimary)
+                    Icon(Icons.Rounded.SkipNext, contentDescription = "Bài tiếp theo", tint = Palette.TextPrimary)
                 }
             }
         }
@@ -1730,13 +2207,13 @@ private fun MiniPlayerBar(
 
 @Composable
 private fun StatBox(label: String, value: String, modifier: Modifier = Modifier) {
-    Surface(color = CardDark, shape = RoundedCornerShape(14.dp), modifier = modifier) {
+    Surface(color = Palette.Card, shape = RoundedCornerShape(14.dp), modifier = modifier) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Text(text = label, color = TextMuted, fontSize = 10.sp, letterSpacing = 0.5.sp)
+            Text(text = label, color = Palette.TextMuted, fontSize = 10.sp, letterSpacing = 0.5.sp)
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = value,
-                color = TextPrimary,
+                color = Palette.TextPrimary,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -1746,87 +2223,46 @@ private fun StatBox(label: String, value: String, modifier: Modifier = Modifier)
     }
 }
 
-@Composable
-private fun TrackCover(
-    coverFile: File?,
-    sizeDp: Int,
-    refreshTick: Int,
-    modifier: Modifier = Modifier
-) {
-    val bitmap by produceState<Bitmap?>(
-        initialValue = null,
-        key1 = coverFile?.absolutePath,
-        key2 = refreshTick,
-        key3 = coverFile?.exists()
-    ) {
-        value = coverFile?.takeIf { it.exists() }?.let { file ->
-            withContext(Dispatchers.IO) {
-                decodeSampledBitmap(file, sizeDp * 3)
+private fun readCompressedCoverBytes(context: Context, uri: Uri): ByteArray? {
+    val maxRawBytes = 10 * 1024 * 1024
+    val rawBytes = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read == -1) break
+                total += read
+                if (total > maxRawBytes) return null
+                out.write(buf, 0, read)
             }
+            out.toByteArray()
         }
+    }.getOrNull() ?: return null
+
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    if (rawBytes.size <= 1_200_000) return rawBytes
+
+    var sample = 1
+    while (bounds.outWidth / sample > 1200 || bounds.outHeight / sample > 1200) {
+        sample *= 2
     }
+    val decoded = BitmapFactory.decodeByteArray(
+        rawBytes,
+        0,
+        rawBytes.size,
+        BitmapFactory.Options().apply { inSampleSize = sample }
+    ) ?: return null
 
-    Box(
-        modifier = modifier
-            .size(sizeDp.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(DividerDark),
-        contentAlignment = Alignment.Center
-    ) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap!!.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Rounded.MusicNote,
-                contentDescription = null,
-                tint = AccentGreen,
-                modifier = Modifier.size((sizeDp * 0.45f).dp)
-            )
-        }
-    }
-}
-
-private fun decodeSampledBitmap(file: File, reqPx: Int): Bitmap? {
-    return runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        var inSampleSize = 1
-        while (bounds.outHeight / inSampleSize > reqPx || bounds.outWidth / inSampleSize > reqPx) {
-            inSampleSize *= 2
-        }
-        BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
-            .let { BitmapFactory.decodeFile(file.absolutePath, it) }
-    }.getOrNull()
-}
-
-private fun formatTime(ms: Long): String {
-    val totalSec = (ms.coerceAtLeast(0L) / 1000L)
-    val min = totalSec / 60L
-    val sec = totalSec % 60L
-    return String.format(Locale.US, "%d:%02d", min, sec)
-}
-
-private fun formatListenDuration(ms: Long): String {
-    val totalMinutes = (ms / 60_000L).coerceAtLeast(0L)
-    val hours = totalMinutes / 60L
-    val minutes = totalMinutes % 60L
-    return when {
-        hours > 0L -> "${hours}g ${minutes}p"
-        totalMinutes > 0L -> "$totalMinutes phút"
-        else -> "${(ms / 1000L).coerceAtLeast(0L)} giây"
-    }
-}
-
-private fun formatSize(bytes: Long): String {
-    val mb = bytes / (1024.0 * 1024.0)
-    return if (mb >= 1024.0) {
-        String.format(Locale.US, "%.2f GB", mb / 1024.0)
-    } else {
-        String.format(Locale.US, "%.1f MB", mb)
+    return try {
+        val out = ByteArrayOutputStream()
+        decoded.compress(Bitmap.CompressFormat.JPEG, 88, out)
+        out.toByteArray()
+    } finally {
+        decoded.recycle()
     }
 }
