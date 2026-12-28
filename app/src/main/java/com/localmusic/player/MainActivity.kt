@@ -296,7 +296,7 @@ private fun LocalMusicApp() {
                 val msg = if (updatedCount > 0) {
                     "Đã cập nhật bìa/tên/lời cho $updatedCount/${targets.size} bài"
                 } else {
-                    "Chưa tìm thấy thông tin mới hơn"
+                    "Chưa khớp — mở ⋮ → Sửa / dán link YT-SC"
                 }
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             } finally {
@@ -605,13 +605,11 @@ private fun LocalMusicApp() {
                                 enabled = !isEnriching && tracks.isNotEmpty(),
                                 onClick = {
                                     val targets = tracks.filter { tr ->
-                                        tr.artist.isBlank() ||
-                                            tr.artist.equals("Không rõ nghệ sĩ", ignoreCase = true) ||
-                                            vault.coverFile(tr)?.exists() != true ||
-                                            vault.lyricsFile(tr)?.exists() != true ||
-                                            tr.title.contains(" - ") ||
-                                            tr.title.contains("(") ||
-                                            tr.title.contains("[")
+                                        MetadataFetcher.needsEnrich(
+                                            track = tr,
+                                            coverExists = vault.coverFile(tr)?.exists() == true,
+                                            lyricsExists = vault.lyricsFile(tr)?.exists() == true
+                                        )
                                     }
                                     startEnrichBatch(targets, forceRefresh = false)
                                 }
@@ -1325,7 +1323,7 @@ private fun LibraryTabContent(
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Phát theo hàng", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text("Phát tất cả", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = { onPlayAll(true) },
@@ -1338,7 +1336,7 @@ private fun LibraryTabContent(
                             modifier = Modifier.size(17.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Trộn không lặp", color = Palette.TextPrimary, fontSize = 13.sp)
+                        Text("Trộn không lặp", color = Palette.TextPrimary, fontSize = 13.sp, maxLines = 1)
                     }
                 }
             }
