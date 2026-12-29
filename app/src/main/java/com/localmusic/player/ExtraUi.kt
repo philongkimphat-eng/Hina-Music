@@ -125,21 +125,30 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.roundToInt
 
-internal val DEFAULT_MOOD_TAGS = listOf(
-    "Blue Archive",
-    "Chill",
-    "Lo-fi",
-    "Anime",
-    "EDM",
-    "Phonk",
+internal val DEFAULT_GENRE_SUGGESTIONS = listOf(
     "Pop",
-    "Focus"
+    "J-Pop",
+    "J-Rock",
+    "K-Pop",
+    "V-Pop",
+    "Anime",
+    "Soundtrack",
+    "Game",
+    "Electronic",
+    "Rock",
+    "Alternative",
+    "Indie",
+    "Hip-Hop",
+    "R&B",
+    "Lo-Fi",
+    "Instrumental",
+    "Classical",
+    "Ballad"
 )
 
 internal enum class TrackSortOption(val label: String) {
@@ -260,7 +269,6 @@ internal object Palette {
 
 internal data class LibraryExtrasSnapshot(
     val favorites: Set<String> = emptySet(),
-    val tagsByTrack: Map<String, String> = emptyMap(),
     val themeId: String = AppThemePreset.SCHALE.id,
     val playbackSpeed: Float = 1.0f,
     val playerVolume: Float = 1.0f,
@@ -282,22 +290,8 @@ internal class LibraryExtrasStore(context: Context) {
             }
         }.getOrDefault(emptySet())
 
-        val tags = runCatching {
-            val raw = prefs.getString("tags", "{}") ?: "{}"
-            val obj = JSONObject(raw)
-            buildMap {
-                val keys = obj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    val v = obj.optString(k).trim()
-                    if (k.isNotBlank() && v.isNotBlank()) put(k, v)
-                }
-            }
-        }.getOrDefault(emptyMap())
-
         return LibraryExtrasSnapshot(
             favorites = favs,
-            tagsByTrack = tags,
             themeId = prefs.getString("theme_id", AppThemePreset.SCHALE.id) ?: AppThemePreset.SCHALE.id,
             playbackSpeed = prefs.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.0f),
             playerVolume = prefs.getFloat("player_volume", 1.0f).coerceIn(0f, 1f),
@@ -309,12 +303,6 @@ internal class LibraryExtrasStore(context: Context) {
         val arr = JSONArray()
         favorites.forEach { arr.put(it) }
         prefs.edit().putString("favorites", arr.toString()).apply()
-    }
-
-    fun saveTags(tags: Map<String, String>) {
-        val obj = JSONObject()
-        tags.forEach { (k, v) -> if (v.isNotBlank()) obj.put(k, v) }
-        prefs.edit().putString("tags", obj.toString()).apply()
     }
 
     fun saveThemeId(themeId: String) {
@@ -1341,7 +1329,7 @@ internal fun ControlCenterDialog(
                 }
 
                 Text(
-                    text = "LocalMusic v0.3.0 • SCHALE Edition",
+                    text = "LocalMusic v0.4.0 • SCHALE Edition",
                     color = Palette.TextMuted,
                     fontSize = 11.sp,
                     textAlign = TextAlign.Center,
@@ -2114,23 +2102,39 @@ internal fun TrackEditDialog(
     vault: MusicVault,
     coverTick: Int,
     isFavorite: Boolean,
-    currentTag: String?,
+    availableGenres: List<String>,
     isApplyingLink: Boolean,
     onDismiss: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onSaveTextAndTag: (String, String, String?) -> Unit,
+    onSaveMetadata: (title: String, artist: String, album: String?, genre: String?, manualLocked: Boolean) -> Unit,
     onPickCoverImage: () -> Unit,
+    onOpenCandidatePicker: () -> Unit,
     onApplyLink: (String) -> Unit
 ) {
     var title by remember(track.id, track.title) { mutableStateOf(track.title) }
     var artist by remember(track.id, track.artist) { mutableStateOf(track.artist) }
-    var chosenTag by remember(track.id, currentTag) { mutableStateOf(currentTag) }
+    var albumText by remember(track.id, track.album) { mutableStateOf(track.album.orEmpty()) }
+    var genreText by remember(track.id, track.genre) { mutableStateOf(track.genre.orEmpty()) }
+    var keepLocked by remember(track.id, track.manualLocked) { mutableStateOf(true) }
     var linkUrl by remember(track.id) { mutableStateOf("") }
+
+    val genreOptions = remember(availableGenres) {
+        (availableGenres + DEFAULT_GENRE_SUGGESTIONS)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+    }
+
+    val sourceLabel = when (track.metadataSource) {
+        "embedded" -> "Tag trong file"
+        null -> "Chưa xác định"
+        else -> track.metadataSource
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Palette.Surface,
-        title = { Text("Sửa thông tin, thẻ & ảnh bìa", color = Palette.TextPrimary, fontSize = 18.sp) },
+        title = { Text("Sửa thông tin, thể loại & ảnh bìa", color = Palette.TextPrimary, fontSize = 18.sp) },
         text = {
             Column(
                 modifier = Modifier
@@ -2166,6 +2170,12 @@ internal fun TrackEditDialog(
                     }
                 }
 
+                Text(
+                    text = if (track.manualLocked) "Nguồn: $sourceLabel • Đang khóa chỉnh tay" else "Nguồn: $sourceLabel",
+                    color = if (track.manualLocked) Palette.Accent else Palette.TextMuted,
+                    fontSize = 11.sp
+                )
+
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -2200,13 +2210,60 @@ internal fun TrackEditDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Text("Thể loại / Cảm xúc", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(
+                    value = albumText,
+                    onValueChange = { albumText = it },
+                    label = { Text("Album", fontSize = 12.sp) },
+                    placeholder = { Text("Để trống nếu chưa rõ", color = Palette.TextMuted, fontSize = 12.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Palette.Accent,
+                        unfocusedBorderColor = Palette.Divider,
+                        focusedLabelColor = Palette.Accent,
+                        unfocusedLabelColor = Palette.TextMuted,
+                        focusedTextColor = Palette.TextPrimary,
+                        unfocusedTextColor = Palette.TextPrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = genreText,
+                    onValueChange = { genreText = it },
+                    label = { Text("Thể loại", fontSize = 12.sp) },
+                    placeholder = { Text("Chọn nhanh bên dưới hoặc tự nhập", color = Palette.TextMuted, fontSize = 12.sp) },
+                    trailingIcon = if (genreText.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { genreText = "" }) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Xóa thể loại",
+                                    tint = Palette.TextMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    } else null,
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Palette.Accent,
+                        unfocusedBorderColor = Palette.Divider,
+                        focusedLabelColor = Palette.Accent,
+                        unfocusedLabelColor = Palette.TextMuted,
+                        focusedTextColor = Palette.TextPrimary,
+                        unfocusedTextColor = Palette.TextPrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(DEFAULT_MOOD_TAGS) { tag ->
-                        val selected = chosenTag == tag
+                    items(genreOptions) { tag ->
+                        val selected = genreText.trim().equals(tag, ignoreCase = true)
                         FilterChip(
                             selected = selected,
-                            onClick = { chosenTag = if (selected) null else tag },
+                            onClick = { genreText = if (selected) "" else tag },
                             label = { Text(tag, fontSize = 11.sp) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = Palette.Accent,
@@ -2218,7 +2275,40 @@ internal fun TrackEditDialog(
                     }
                 }
 
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { keepLocked = !keepLocked }
+                ) {
+                    Checkbox(
+                        checked = keepLocked,
+                        onCheckedChange = { keepLocked = it },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = Palette.Accent,
+                            checkmarkColor = Palette.Bg,
+                            uncheckedColor = Palette.TextMuted
+                        )
+                    )
+                    Text(
+                        text = "Khóa không cho quét tự động ghi đè",
+                        color = Palette.TextPrimary,
+                        fontSize = 12.sp
+                    )
+                }
+
                 HorizontalDivider(color = Palette.Divider)
+
+                OutlinedButton(
+                    onClick = onOpenCandidatePicker,
+                    border = BorderStroke(1.dp, Palette.Accent.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Search, contentDescription = null, tint = Palette.Accent, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Tìm lại từ iTunes / Deezer & tự chọn", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
 
                 Text(
                     text = "Lấy tự động từ link YouTube / SoundCloud",
@@ -2262,10 +2352,12 @@ internal fun TrackEditDialog(
             TextButton(
                 enabled = title.trim().isNotEmpty(),
                 onClick = {
-                    onSaveTextAndTag(
+                    onSaveMetadata(
                         title.trim(),
-                        artist.trim().ifBlank { "Không rõ nghệ sĩ" },
-                        chosenTag
+                        artist.trim().ifBlank { UNKNOWN_ARTIST },
+                        albumText.trim().takeIf { it.isNotEmpty() },
+                        genreText.trim().takeIf { it.isNotEmpty() },
+                        keepLocked
                     )
                 }
             ) {
@@ -2326,6 +2418,411 @@ internal fun SharedTrackCover(
             )
         }
     }
+}
+
+@Composable
+internal fun CandidatePickerDialog(
+    track: Track,
+    candidates: List<TrackCandidate>,
+    isSearching: Boolean,
+    isApplying: Boolean,
+    errorText: String?,
+    onDismiss: () -> Unit,
+    onSearch: (String) -> Unit,
+    onApply: (
+        candidate: TrackCandidate,
+        applyTitleArtist: Boolean,
+        applyCover: Boolean,
+        applyGenre: Boolean,
+        fetchLyrics: Boolean
+    ) -> Unit
+) {
+    var queryText by remember(track.id) {
+        mutableStateOf(
+            if (MetadataFetcher.isUnknownArtist(track.artist)) track.title
+            else "${track.artist}${track.title}"
+        )
+    }
+    var selectedId by remember(candidates) {
+        mutableStateOf(
+            candidates.firstOrNull { it.confidence == MatchConfidence.HIGH }?.id
+                ?: candidates.firstOrNull()?.id
+        )
+    }
+    var applyTitleArtist by remember(track.id) { mutableStateOf(true) }
+    var applyCover by remember(track.id) { mutableStateOf(true) }
+    var applyGenre by remember(track.id) { mutableStateOf(true) }
+    var fetchLyrics by remember(track.id) { mutableStateOf(true) }
+
+    val selectedCandidate = remember(candidates, selectedId) {
+        candidates.firstOrNull { it.id == selectedId }
+    }
+    val canApplyCover = selectedCandidate != null && !selectedCandidate.artworkUrl.isNullOrBlank()
+    val canApplyGenre = selectedCandidate != null && !selectedCandidate.genre.isNullOrBlank()
+    val hasAnyAction = applyTitleArtist ||
+        (applyCover && canApplyCover) ||
+        (applyGenre && canApplyGenre) ||
+        fetchLyrics
+
+    AlertDialog(
+        onDismissRequest = { if (!isApplying) onDismiss() },
+        containerColor = Palette.Surface,
+        title = {
+            Column {
+                Text("Tìm lại & chọn kết quả", color = Palette.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Gốc: ${track.title} • ${track.artist} •${formatClockTime(track.durationMs)}",
+                    color = Palette.TextMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = queryText,
+                        onValueChange = { queryText = it },
+                        placeholder = { Text("Tên bài / nghệ sĩ...", color = Palette.TextMuted, fontSize = 12.sp) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Palette.Accent,
+                            unfocusedBorderColor = Palette.Divider,
+                            focusedTextColor = Palette.TextPrimary,
+                            unfocusedTextColor = Palette.TextPrimary
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        enabled = queryText.trim().length >= 2 && !isSearching && !isApplying,
+                        onClick = { onSearch(queryText.trim()) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Palette.Accent,
+                            contentColor = Palette.Bg
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = "Tìm", modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                when {
+                    isSearching -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(140.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(color = Palette.Accent, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text("Đang tìm trên iTunes & Deezer...", color = Palette.TextMuted, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    !errorText.isNullOrBlank() -> {
+                        Text(
+                            text = errorText,
+                            color = Palette.Danger,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+                    }
+                    candidates.isEmpty() -> {
+                        Text(
+                            text = "Không có kết quả phù hợp. Thử rút gọn từ khóa rồi bấm tìm lại.",
+                            color = Palette.TextMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(candidates, key = { it.id }) { candidate ->
+                                val selected = candidate.id == selectedId
+                                val (confLabel, confColor) = when (candidate.confidence) {
+                                    MatchConfidence.HIGH -> "Khớp cao" to Palette.Accent
+                                    MatchConfidence.MEDIUM -> "Xem lại" to Palette.Gold
+                                    MatchConfidence.LOW -> "Thấp" to Palette.Danger
+                                }
+                                val diffSec = candidate.durationDiffMs?.let { it / 1000L }
+                                val metaLine = buildList {
+                                    add(candidate.sourceName)
+                                    if (candidate.durationMs > 0L) add(formatClockTime(candidate.durationMs))
+                                    if (diffSec != null) add("Δ${diffSec}s")
+                                    candidate.genre?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                }.joinToString(" • ")
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) Palette.CardHighlight else Palette.Card)
+                                        .border(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = if (selected) Palette.Accent else Palette.Divider,
+                                            shape = RoundedCornerShape(12.dp)
+                                        )
+                                        .clickable(enabled = !isApplying) { selectedId = candidate.id }
+                                        .padding(8.dp)
+                                ) {
+                                    CandidateCoverThumb(artworkUrl = candidate.artworkUrl, sizeDp = 50)
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = candidate.title,
+                                                color = if (selected) Palette.Accent else Palette.TextPrimary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(confColor.copy(alpha = 0.18f))
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                            ) {
+                                                Text(
+                                                    text = confLabel,
+                                                    color = confColor,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = buildString {
+                                                append(candidate.artist)
+                                                if (!candidate.album.isNullOrBlank()) {
+                                                    append(" — ")
+                                                    append(candidate.album)
+                                                }
+                                            },
+                                            color = Palette.TextMuted,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = metaLine,
+                                            color = Palette.TextMuted,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (!candidate.warning.isNullOrBlank()) {
+                                            Text(
+                                                text = candidate.warning,
+                                                color = if (candidate.warning == "Bản chỉnh tốc độ") Palette.Gold else Palette.Danger,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (selectedCandidate != null && !isSearching) {
+                    HorizontalDivider(color = Palette.Divider)
+                    Text(
+                        text = "Áp dụng những mục:",
+                        color = Palette.Accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            FilterChip(
+                                selected = applyTitleArtist,
+                                onClick = { applyTitleArtist = !applyTitleArtist },
+                                enabled = !isApplying,
+                                label = { Text("Tên & ca sĩ", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                leadingIcon = if (applyTitleArtist) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                                } else null,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = Palette.Accent,
+                                    selectedLabelColor = Palette.Bg,
+                                    selectedLeadingIconColor = Palette.Bg,
+                                    containerColor = Palette.Card,
+                                    labelColor = Palette.TextPrimary
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = applyCover && canApplyCover,
+                                onClick = { applyCover = !applyCover },
+                                enabled = canApplyCover && !isApplying,
+                                label = { Text("Ảnh bìa", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                leadingIcon = if (applyCover && canApplyCover) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                                } else null,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = Palette.Accent,
+                                    selectedLabelColor = Palette.Bg,
+                                    selectedLeadingIconColor = Palette.Bg,
+                                    containerColor = Palette.Card,
+                                    labelColor = Palette.TextPrimary
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            FilterChip(
+                                selected = applyGenre && canApplyGenre,
+                                onClick = { applyGenre = !applyGenre },
+                                enabled = canApplyGenre && !isApplying,
+                                label = {
+                                    Text(
+                                        text = if (canApplyGenre) "Thể loại (${selectedCandidate.genre})" else "Không có thể loại",
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                leadingIcon = if (applyGenre && canApplyGenre) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                                } else null,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = Palette.Accent,
+                                    selectedLabelColor = Palette.Bg,
+                                    selectedLeadingIconColor = Palette.Bg,
+                                    containerColor = Palette.Card,
+                                    labelColor = Palette.TextPrimary
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = fetchLyrics,
+                                onClick = { fetchLyrics = !fetchLyrics },
+                                enabled = !isApplying,
+                                label = { Text("Lời bài hát", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                leadingIcon = if (fetchLyrics) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                                } else null,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = Palette.Accent,
+                                    selectedLabelColor = Palette.Bg,
+                                    selectedLeadingIconColor = Palette.Bg,
+                                    containerColor = Palette.Card,
+                                    labelColor = Palette.TextPrimary
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = selectedCandidate != null && hasAnyAction && !isSearching && !isApplying,
+                onClick = {
+                    val target = selectedCandidate ?: return@TextButton
+                    onApply(
+                        target,
+                        applyTitleArtist,
+                        applyCover && !target.artworkUrl.isNullOrBlank(),
+                        applyGenre && !target.genre.isNullOrBlank(),
+                        fetchLyrics
+                    )
+                }
+            ) {
+                if (isApplying) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Palette.Accent)
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text("Áp dụng", color = Palette.Accent, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !isApplying, onClick = onDismiss) {
+                Text("Đóng", color = Palette.TextMuted)
+            }
+        }
+    )
+}
+
+@Composable
+private fun CandidateCoverThumb(
+    artworkUrl: String?,
+    sizeDp: Int
+) {
+    val bitmap by produceState<Bitmap?>(
+        initialValue = null,
+        key1 = artworkUrl
+    ) {
+        val url = artworkUrl?.takeIf { it.isNotBlank() } ?: run {
+            value = null
+            return@produceState
+        }
+        value = withContext(Dispatchers.IO) {
+            val bytes = MetadataFetcher.fetchArtworkBytes(url) ?: return@withContext null
+            decodeCoverBytes(bytes, sizeDp * 3)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Brush.linearGradient(listOf(Palette.HeroStart, Palette.Divider))),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap!!.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.MusicNote,
+                contentDescription = null,
+                tint = Palette.Accent,
+                modifier = Modifier.size((sizeDp * 0.45f).dp)
+            )
+        }
+    }
+}
+
+private fun decodeCoverBytes(bytes: ByteArray, reqPx: Int): Bitmap? {
+    return runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var inSampleSize = 1
+        while (bounds.outHeight / inSampleSize > reqPx || bounds.outWidth / inSampleSize > reqPx) {
+            inSampleSize *= 2
+        }
+        BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
+            .let { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, it) }
+    }.getOrNull()
 }
 
 private fun decodeCoverBitmap(file: File, reqPx: Int): Bitmap? {
