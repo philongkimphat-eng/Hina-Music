@@ -37,6 +37,7 @@ class MusicPlaybackService : MediaSessionService() {
     private val originalOrder = mutableListOf<MediaItem>()
     private var isMutatingQueue = false
     private var lastObservedIndex = -1
+    private val updatedMetadataById = mutableMapOf<String, MediaItem>()
 
     // Trạng thái phiên nghe hiện tại
     private var activeTrackId: String? = null
@@ -237,6 +238,7 @@ class MusicPlaybackService : MediaSessionService() {
         }
 
         originalOrder.clear()
+        updatedMetadataById.clear()
         _queueItems.value = emptyList()
         _currentQueueIndex.value = -1
 
@@ -259,6 +261,7 @@ class MusicPlaybackService : MediaSessionService() {
 
         originalOrder.clear()
         originalOrder.addAll(items)
+        items.forEach { updatedMetadataById.remove(it.mediaId) }
 
         val finalQueue: List<MediaItem>
         val finalStartIndex: Int
@@ -354,6 +357,7 @@ class MusicPlaybackService : MediaSessionService() {
                 player.clearMediaItems()
                 player.stop()
                 originalOrder.clear()
+                updatedMetadataById.clear()
             } finally {
                 isMutatingQueue = false
             }
@@ -496,6 +500,7 @@ class MusicPlaybackService : MediaSessionService() {
 
     private fun applyUpdateTrack(item: MediaItem) {
         val player = mediaSession?.player ?: return
+        updatedMetadataById[item.mediaId] = item
         for (i in originalOrder.indices) {
             if (originalOrder[i].mediaId == item.mediaId) {
                 originalOrder[i] = item
@@ -522,6 +527,7 @@ class MusicPlaybackService : MediaSessionService() {
     private fun applyRemoveTrackById(trackId: String) {
         val player = mediaSession?.player ?: return
         originalOrder.removeAll { it.mediaId == trackId }
+        updatedMetadataById.remove(trackId)
 
         val currentIdx = player.currentMediaItemIndex
         if (currentIdx in 0 until player.mediaItemCount &&
@@ -583,7 +589,8 @@ class MusicPlaybackService : MediaSessionService() {
             return
         }
         val entries = List(count) { i ->
-            val item = player.getMediaItemAt(i)
+            val rawItem = player.getMediaItemAt(i)
+            val item = updatedMetadataById[rawItem.mediaId] ?: rawItem
             QueueEntry(
                 uid = "$i:${item.mediaId}",
                 mediaId = item.mediaId,
