@@ -202,9 +202,8 @@ private fun LocalMusicApp() {
     var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
 
-    // Bộ lọc & thông tin bổ sung (Tim, Tag, Theme, Tốc độ, Âm lượng)
+    // Bộ lọc & thông tin bổ sung (Tim, Theme, Tốc độ, Âm lượng)
     var favorites by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var tagsByTrack by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var activeFilter by remember { mutableStateOf(FILTER_ALL) }
     var sortOption by remember { mutableStateOf(TrackSortOption.RECENT) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
@@ -220,6 +219,12 @@ private fun LocalMusicApp() {
     var trackToDelete by remember { mutableStateOf<Track?>(null) }
     var trackIdForEdit by remember { mutableStateOf<String?>(null) }
     var isApplyingLink by remember { mutableStateOf(false) }
+    var trackIdForCandidatePicker by remember { mutableStateOf<String?>(null) }
+    var candidateList by remember { mutableStateOf<List<TrackCandidate>>(emptyList()) }
+    var isSearchingCandidates by remember { mutableStateOf(false) }
+    var isApplyingCandidate by remember { mutableStateOf(false) }
+    var candidateError by remember { mutableStateOf<String?>(null) }
+    var candidateSearchJob by remember { mutableStateOf<Job?>(null) }
     var trackForPlaylistPicker by remember { mutableStateOf<Track?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var pendingTrackForNewPlaylist by remember { mutableStateOf<Track?>(null) }
@@ -296,7 +301,6 @@ private fun LocalMusicApp() {
         tracks = loadedTracks
         playlists = loadedPlaylists
         favorites = loadedExtras.favorites
-        tagsByTrack = loadedExtras.tagsByTrack
         playbackSpeed = loadedExtras.playbackSpeed
         playerVolume = loadedExtras.playerVolume
         lastTrackId = loadedExtras.lastTrackId
@@ -311,31 +315,31 @@ private fun LocalMusicApp() {
         extrasStore.saveFavorites(next)
     }
 
-    fun setTrackTag(trackId: String, tag: String?) {
-        val next = tagsByTrack.toMutableMap().apply {
-            if (tag.isNullOrBlank()) remove(trackId) else put(trackId, tag)
-        }
-        tagsByTrack = next
-        extrasStore.saveTags(next)
-    }
-
-    fun applyLocalAutoTags(targetTracks: List<Track>): Int {
-        val next = tagsByTrack.toMutableMap()
-        var count = 0
-        for (tr in targetTracks) {
-            if (next[tr.id].isNullOrBlank()) {
-                val inferred = MetadataFetcher.inferMoodTag(tr.title, tr.artist)
-                if (!inferred.isNullOrBlank()) {
-                    next[tr.id] = inferred
-                    count += 1
-                }
+    fun runCandidateSearch(track: Track, customQuery: String?) {
+        candidateSearchJob?.cancel()
+        candidateSearchJob = scope.launch {
+            isSearchingCandidates = true
+            candidateError = null
+            candidateList = emptyList()
+            try {
+                candidateList = MetadataFetcher.searchCandidates(
+                    track = track,
+                    customQuery = customQuery,
+                    maxResults = 6
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                candidateError = e.message ?: "Không tìm được kết quả — kiểm tra mạng rồi thử lại"
+            } finally {
+                isSearchingCandidates = false
             }
         }
-        if (count > 0) {
-            tagsByTrack = next
-            extrasStore.saveTags(next)
-        }
-        return count
+    }
+
+    fun openCandidatePicker(track: Track) {
+        trackIdForCandidatePicker = track.id
+        runCandidateSearch(track, customQuery = null)
     }
 
     fun startEnrichBatch(targets: List<Track>, forceRefresh: Boolean) {
@@ -349,24 +353,30 @@ private fun LocalMusicApp() {
             enrichDone = 0
             enrichTotal = targets.size
             var updatedCount = 0
-            var taggedCount = 0
+            var genreCount = 0
+            var reviewCount = 0
+            var skippedLockedCount = 0
             var lastMissHint: String? = null
 
             try {
                 for (item in targets) {
                     val outcome = MetadataFetcher.enrichTrack(vault, item, forceRefresh)
                     enrichDone += 1
-                    if (!outcome.suggestedTag.isNullOrBlank() && tagsByTrack[item.id].isNullOrBlank()) {
-                        setTrackTag(item.id, outcome.suggestedTag)
-                        taggedCount += 1
-                    }
                     if (outcome.updated) {
                         updatedCount += 1
+                        if (outcome.genreUpdated) genreCount += 1
                         val freshTracks = withContext(Dispatchers.IO) { vault.loadTracks() }
                         tracks = freshTracks
                         coverRefreshTick += 1
                         freshTracks.firstOrNull { it.id == item.id }?.let { updatedTrack ->
                             MusicPlaybackService.updateTrackInQueue(updatedTrack.toMediaItem(vault))
+                        }
+                    } else if (outcome.skippedLocked) {
+                        skippedLockedCount += 1
+                    } else if (outcome.needsReview) {
+                        reviewCount += 1
+                        if (targets.size == 1 && !outcome.debugHint.isNullOrBlank()) {
+                            lastMissHint = outcome.debugHint
                         }
                     } else if (targets.size == 1 && !outcome.debugHint.isNullOrBlank()) {
                         lastMissHint = outcome.debugHint
@@ -374,21 +384,30 @@ private fun LocalMusicApp() {
                     if (targets.size > 1) delay(250L)
                 }
                 val msg = when {
-                    updatedCount > 0 && taggedCount > 0 ->
-                        "Đã cập nhật bìa/tên/lời cho $updatedCount/${targets.size} bài (+$taggedCount thẻ)"
+                    updatedCount > 0 && reviewCount > 0 ->
+                        "Đã cập nhật $updatedCount/${targets.size} bài (+$genreCount thể loại), $reviewCount bài cần xem lại"
+                    updatedCount > 0 && genreCount > 0 ->
+                        "Đã cập nhật $updatedCount/${targets.size} bài (+$genreCount thể loại)"
                     updatedCount > 0 ->
                         "Đã cập nhật bìa/tên/lời cho $updatedCount/${targets.size} bài"
-                    taggedCount > 0 ->
-                        "Đã tự gắn thẻ thể loại cho $taggedCount bài"
+                    reviewCount > 0 ->
+                        if (targets.size == 1 && !lastMissHint.isNullOrBlank()) lastMissHint
+                        else "Có $reviewCount bài gần giống cần xem lại — mở ⋮ → Tìm lại & chọn kết quả"
+                    skippedLockedCount == targets.size ->
+                        "Các bài này đang khóa chỉnh tay — mở ⋮ → Tìm lại & chọn kết quả"
                     targets.size == 1 && !lastMissHint.isNullOrBlank() ->
                         lastMissHint
                     else ->
-                        "Chưa khớp — mở ⋮ → Sửa / dán link YT-SC"
+                        "Chưa tìm được bản khớp an toàn — mở ⋮ → Tìm lại & chọn kết quả"
                 }
                 Toast.makeText(
                     context,
                     msg,
-                    if (targets.size == 1 && updatedCount == 0 && taggedCount == 0) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                    if (updatedCount == 0 && (reviewCount > 0 || (targets.size == 1 && !lastMissHint.isNullOrBlank()))) {
+                        Toast.LENGTH_LONG
+                    } else {
+                        Toast.LENGTH_SHORT
+                    }
                 ).show()
             } finally {
                 isEnriching = false
@@ -615,23 +634,38 @@ private fun LocalMusicApp() {
     val playCountsByTrack = remember(recapSummary.topTracks) {
         recapSummary.topTracks.associate { it.trackId to it.playCount }
     }
-    val availableTags = remember(tagsByTrack) {
-        val used = tagsByTrack.values.filter { it.isNotBlank() }.distinct()
-        (DEFAULT_MOOD_TAGS.filter { it in used } +
-            used.filterNot { it in DEFAULT_MOOD_TAGS } +
-            DEFAULT_MOOD_TAGS.filterNot { it in used }).distinct()
+    val availableGenres = remember(tracks) {
+        tracks.mapNotNull { it.genre?.trim()?.takeIf { g -> g.isNotEmpty() } }
+            .groupBy { it.lowercase(Locale.ROOT) }
+            .values
+            .sortedWith(
+                compareByDescending<List<String>> { it.size }
+                    .thenBy { it.first().lowercase(Locale.ROOT) }
+            )
+            .map { it.first() }
     }
 
-    val filteredTracks = remember(tracks, searchQuery, activeFilter, favorites, tagsByTrack, sortOption, playCountsByTrack) {
+    LaunchedEffect(availableGenres, activeFilter) {
+        if (activeFilter != FILTER_ALL &&
+            activeFilter != FILTER_FAVORITES &&
+            availableGenres.none { it.equals(activeFilter, ignoreCase = true) }
+        ) {
+            activeFilter = FILTER_ALL
+        }
+    }
+
+    val filteredTracks = remember(tracks, searchQuery, activeFilter, favorites, sortOption, playCountsByTrack) {
         val q = searchQuery.trim()
         val base = tracks.filter { tr ->
             val matchesQuery = q.isEmpty() ||
                 tr.title.contains(q, ignoreCase = true) ||
-                tr.artist.contains(q, ignoreCase = true)
+                tr.artist.contains(q, ignoreCase = true) ||
+                tr.album?.contains(q, ignoreCase = true) == true ||
+                tr.genre?.contains(q, ignoreCase = true) == true
             val matchesFilter = when (activeFilter) {
                 FILTER_ALL -> true
                 FILTER_FAVORITES -> tr.id in favorites
-                else -> tagsByTrack[tr.id] == activeFilter
+                else -> tr.genre.equals(activeFilter, ignoreCase = true)
             }
             matchesQuery && matchesFilter
         }
@@ -697,11 +731,6 @@ private fun LocalMusicApp() {
                 val nextFav = favorites - track.id
                 favorites = nextFav
                 extrasStore.saveFavorites(nextFav)
-            }
-            if (tagsByTrack.containsKey(track.id)) {
-                val nextTags = tagsByTrack - track.id
-                tagsByTrack = nextTags
-                extrasStore.saveTags(nextTags)
             }
             MusicPlaybackService.removeTrackById(track.id)
             Toast.makeText(context, "Đã xóa khỏi két app", Toast.LENGTH_SHORT).show()
@@ -774,7 +803,6 @@ private fun LocalMusicApp() {
                         IconButton(
                             enabled = !isEnriching && tracks.isNotEmpty(),
                             onClick = {
-                                val localTagged = applyLocalAutoTags(tracks)
                                 val targets = tracks.filter { tr ->
                                     MetadataFetcher.needsEnrich(
                                         track = tr,
@@ -783,12 +811,11 @@ private fun LocalMusicApp() {
                                     )
                                 }
                                 if (targets.isEmpty()) {
-                                    val info = if (localTagged > 0) {
-                                        "Đã tự gắn thẻ thể loại cho $localTagged bài"
-                                    } else {
-                                        "Tất cả bài đều đã có bìa, tên chuẩn và lời"
-                                    }
-                                    Toast.makeText(context, info, Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(
+                                        context,
+                                        "Tất cả bài chưa khóa đều đã đủ bìa, thể loại và lời",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 } else {
                                     startEnrichBatch(targets, forceRefresh = false)
                                 }
@@ -902,10 +929,9 @@ private fun LocalMusicApp() {
                         onSearchChange = { searchQuery = it },
                         activeFilter = activeFilter,
                         onFilterChange = { activeFilter = it },
-                        availableTags = availableTags,
+                        availableGenres = availableGenres,
                         favorites = favorites,
                         favoriteCount = validFavoriteCount,
-                        tagsByTrack = tagsByTrack,
                         sortOption = sortOption,
                         onSortChange = { sortOption = it },
                         currentMediaId = currentMediaId,
@@ -944,7 +970,7 @@ private fun LocalMusicApp() {
                         onAddToQueue = { enqueueAddToQueue(it) },
                         onAddToPlaylist = { trackForPlaylistPicker = it },
                         onEditTrack = { trackIdForEdit = it.id },
-                        onRefreshTrack = { startEnrichBatch(listOf(it), forceRefresh = true) },
+                        onRefreshTrack = { openCandidatePicker(it) },
                         onDeleteTrack = { trackToDelete = it }
                     )
 
@@ -1008,7 +1034,7 @@ private fun LocalMusicApp() {
                         currentQueueIndex = currentQueueIndex,
                         isPlaying = isPlaying,
                         isFavorite = currentTrack?.id in favorites,
-                        currentTag = currentTrack?.id?.let { tagsByTrack[it] },
+                        currentGenre = currentTrack?.genre,
                         shuffleEnabled = shuffleEnabled,
                         repeatMode = repeatMode,
                         playbackSpeed = playbackSpeed,
@@ -1046,7 +1072,7 @@ private fun LocalMusicApp() {
                         onRemoveQueueItem = { MusicPlaybackService.removeQueueItem(it) },
                         onClearUpcomingQueue = { MusicPlaybackService.clearUpcomingQueue() },
                         onRefreshMetadata = {
-                            currentTrack?.let { startEnrichBatch(listOf(it), forceRefresh = true) }
+                            currentTrack?.let { openCandidatePicker(it) }
                         },
                         onEditCurrentTrack = {
                             currentTrack?.let { trackIdForEdit = it.id }
@@ -1196,32 +1222,41 @@ private fun LocalMusicApp() {
                 vault = vault,
                 coverTick = coverRefreshTick,
                 isFavorite = editTrack.id in favorites,
-                currentTag = tagsByTrack[editTrack.id],
+                availableGenres = availableGenres,
                 isApplyingLink = isApplyingLink,
                 onDismiss = {
                     if (!isApplyingLink) trackIdForEdit = null
                 },
                 onToggleFavorite = { toggleFavoriteTrack(editTrack.id) },
-                onSaveTextAndTag = { newTitle, newArtist, newTag ->
+                onSaveMetadata = { newTitle, newArtist, newAlbum, newGenre, keepLocked ->
                     scope.launch {
                         val updated = withContext(Dispatchers.IO) {
                             vault.updateTrackMetadata(
                                 trackId = editTrack.id,
                                 newTitle = newTitle,
-                                newArtist = newArtist
+                                newArtist = newArtist,
+                                newAlbum = newAlbum,
+                                newGenre = newGenre,
+                                clearAlbum = newAlbum == null,
+                                clearGenre = newGenre == null,
+                                metadataSource = "Thủ công",
+                                manualLocked = keepLocked
                             )
                         }
                         tracks = updated
-                        setTrackTag(editTrack.id, newTag)
                         updated.firstOrNull { it.id == editTrack.id }?.let { fresh ->
                             MusicPlaybackService.updateTrackInQueue(fresh.toMediaItem(vault))
                         }
                         trackIdForEdit = null
-                        Toast.makeText(context, "Đã lưu thông tin & thẻ bài hát", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Đã lưu thông tin bài hát", Toast.LENGTH_SHORT).show()
                     }
                 },
                 onPickCoverImage = {
                     coverPickerLauncher.launch("image/*")
+                },
+                onOpenCandidatePicker = {
+                    trackIdForEdit = null
+                    openCandidatePicker(editTrack)
                 },
                 onApplyLink = { rawUrl ->
                     scope.launch {
@@ -1231,19 +1266,17 @@ private fun LocalMusicApp() {
                         result.onSuccess { meta ->
                             val updated = withContext(Dispatchers.IO) { vault.loadTracks() }
                             tracks = updated
-                            if (!meta.suggestedTag.isNullOrBlank() && tagsByTrack[editTrack.id].isNullOrBlank()) {
-                                setTrackTag(editTrack.id, meta.suggestedTag)
-                            }
                             coverRefreshTick += 1
                             updated.firstOrNull { it.id == editTrack.id }?.let { fresh ->
                                 MusicPlaybackService.updateTrackInQueue(fresh.toMediaItem(vault))
                             }
-                            val msg = if (meta.lyricsUpdated) {
-                                "Đã lấy tên, ảnh bìa & lời từ ${meta.sourceName}"
-                            } else {
-                                "Đã lấy tên & ảnh bìa từ ${meta.sourceName}"
-                            }
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            val parts = buildList {
+                                add("tên")
+                                add("ảnh bìa")
+                                if (!meta.genre.isNullOrBlank()) add("thể loại")
+                                if (meta.lyricsUpdated) add("lời")
+                            }.joinToString(", ")
+                            Toast.makeText(context, "Đã lấy $parts từ ${meta.sourceName}", Toast.LENGTH_SHORT).show()
                             trackIdForEdit = null
                         }.onFailure { err ->
                             Toast.makeText(
@@ -1257,6 +1290,85 @@ private fun LocalMusicApp() {
             )
         } else {
             trackIdForEdit = null
+        }
+    }
+
+    trackIdForCandidatePicker?.let { pickerId ->
+        val pickerTrack = tracks.firstOrNull { it.id == pickerId }
+        if (pickerTrack != null) {
+            CandidatePickerDialog(
+                track = pickerTrack,
+                candidates = candidateList,
+                isSearching = isSearchingCandidates,
+                isApplying = isApplyingCandidate,
+                errorText = candidateError,
+                onDismiss = {
+                    if (!isApplyingCandidate) {
+                        candidateSearchJob?.cancel()
+                        candidateSearchJob = null
+                        trackIdForCandidatePicker = null
+                        candidateList = emptyList()
+                        candidateError = null
+                    }
+                },
+                onSearch = { query ->
+                    runCandidateSearch(pickerTrack, query)
+                },
+                onApply = { candidate, applyTitleArtist, applyCover, applyGenre, fetchLyrics ->
+                    scope.launch {
+                        isApplyingCandidate = true
+                        try {
+                            val info = MetadataFetcher.applyCandidate(
+                                vault = vault,
+                                track = pickerTrack,
+                                candidate = candidate,
+                                applyTitleArtist = applyTitleArtist,
+                                applyCover = applyCover,
+                                applyGenre = applyGenre,
+                                fetchLyrics = fetchLyrics
+                            ).getOrThrow()
+
+                            val updated = withContext(Dispatchers.IO) { vault.loadTracks() }
+                            tracks = updated
+                            coverRefreshTick += 1
+                            updated.firstOrNull { it.id == pickerTrack.id }?.let { fresh ->
+                                MusicPlaybackService.updateTrackInQueue(fresh.toMediaItem(vault))
+                            }
+                            val appliedParts = buildList {
+                                if (applyTitleArtist) add("tên/ca sĩ")
+                                if (info.coverUpdated) add("bìa")
+                                if (applyGenre && !info.genre.isNullOrBlank()) add("thể loại")
+                                if (info.lyricsUpdated) add("lời")
+                            }
+                            val msg = if (appliedParts.isNotEmpty()) {
+                                "Đã cập nhật ${appliedParts.joinToString(", ")} (${info.sourceName})"
+                            } else {
+                                "Đã khóa bài theo ${info.sourceName} (không tải được bìa/lời mới)"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            candidateSearchJob?.cancel()
+                            candidateSearchJob = null
+                            trackIdForCandidatePicker = null
+                            candidateList = emptyList()
+                            candidateError = null
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Toast.makeText(
+                                context,
+                                e.message ?: "Không áp dụng được kết quả đã chọn",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } finally {
+                            isApplyingCandidate = false
+                        }
+                    }
+                }
+            )
+        } else {
+            candidateSearchJob?.cancel()
+            candidateSearchJob = null
+            trackIdForCandidatePicker = null
         }
     }
 
@@ -1398,10 +1510,9 @@ private fun LibraryTabContent(
     onSearchChange: (String) -> Unit,
     activeFilter: String,
     onFilterChange: (String) -> Unit,
-    availableTags: List<String>,
+    availableGenres: List<String>,
     favorites: Set<String>,
     favoriteCount: Int,
-    tagsByTrack: Map<String, String>,
     sortOption: TrackSortOption,
     onSortChange: (TrackSortOption) -> Unit,
     currentMediaId: String?,
@@ -1528,7 +1639,7 @@ private fun LibraryTabContent(
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = onSearchChange,
-                            placeholder = { Text("Tìm bài hát hoặc nghệ sĩ...", color = Palette.TextMuted, fontSize = 13.sp) },
+                            placeholder = { Text("Tìm bài, nghệ sĩ, album, thể loại...", color = Palette.TextMuted, fontSize = 13.sp) },
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Palette.TextMuted) },
                             trailingIcon = {
                                 if (searchQuery.isNotEmpty()) {
@@ -1630,12 +1741,12 @@ private fun LibraryTabContent(
                                 )
                             )
                         }
-                        items(availableTags) { tag ->
-                            val selected = activeFilter == tag
+                        items(availableGenres, key = { it }) { genre ->
+                            val selected = activeFilter.equals(genre, ignoreCase = true)
                             FilterChip(
                                 selected = selected,
-                                onClick = { onFilterChange(if (selected) FILTER_ALL else tag) },
-                                label = { Text(tag, fontSize = 12.sp) },
+                                onClick = { onFilterChange(if (selected) FILTER_ALL else genre) },
+                                label = { Text(genre, fontSize = 12.sp) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = Palette.Accent,
                                     selectedLabelColor = Palette.Bg,
@@ -1662,7 +1773,7 @@ private fun LibraryTabContent(
                     items(filteredTracks, key = { it.id }) { track ->
                         val isCurrent = track.id == currentMediaId
                         val isFav = track.id in favorites
-                        val tag = tagsByTrack[track.id]
+                        val genre = track.genre
                         var menuExpanded by remember { mutableStateOf(false) }
 
                         val heartScale by animateFloatAsState(
@@ -1737,7 +1848,7 @@ private fun LibraryTabContent(
                                             Text("LRC", color = Palette.Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
-                                    if (!tag.isNullOrBlank()) {
+                                    if (!genre.isNullOrBlank()) {
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Box(
                                             modifier = Modifier
@@ -1745,7 +1856,7 @@ private fun LibraryTabContent(
                                                 .background(Palette.AccentAlt.copy(alpha = 0.16f))
                                                 .padding(horizontal = 4.dp, vertical = 1.dp)
                                         ) {
-                                            Text(tag, color = Palette.AccentAlt, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                            Text(genre, color = Palette.AccentAlt, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                         }
                                     }
                                 }
@@ -1809,14 +1920,14 @@ private fun LibraryTabContent(
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Sửa tên / thẻ / bìa / link YT-SC", color = Palette.Accent) },
+                                        text = { Text("Sửa tên / thể loại / bìa / link YT-SC", color = Palette.Accent) },
                                         onClick = {
                                             menuExpanded = false
                                             onEditTrack(track)
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Tìm lại bìa & lời tự động", color = Palette.TextPrimary) },
+                                        text = { Text("Tìm lại & chọn kết quả", color = Palette.TextPrimary) },
                                         onClick = {
                                             menuExpanded = false
                                             onRefreshTrack(track)
@@ -1852,7 +1963,7 @@ private fun NowPlayingTabContent(
     currentQueueIndex: Int,
     isPlaying: Boolean,
     isFavorite: Boolean,
-    currentTag: String?,
+    currentGenre: String?,
     shuffleEnabled: Boolean,
     repeatMode: Int,
     playbackSpeed: Float,
@@ -2094,7 +2205,7 @@ private fun NowPlayingTabContent(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (!currentTag.isNullOrBlank()) {
+                    if (!currentGenre.isNullOrBlank()) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Box(
                             modifier = Modifier
@@ -2102,7 +2213,7 @@ private fun NowPlayingTabContent(
                                 .background(Palette.AccentAlt.copy(alpha = 0.16f))
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
-                            Text(currentTag, color = Palette.AccentAlt, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text(currentGenre, color = Palette.AccentAlt, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
