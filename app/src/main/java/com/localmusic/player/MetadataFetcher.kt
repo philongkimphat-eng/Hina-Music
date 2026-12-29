@@ -141,7 +141,7 @@ object MetadataFetcher {
     private val SPEED_EDIT_REGEX = Regex("\\b(?:sped\\s*up|speed\\s*up|spedup|ultra\\s*slowed|super\\s*slowed|slowed(?:\\s*(?:\\+|and)\\s*reverb)?|nightcore)\\b", RegexOption.IGNORE_CASE)
     private val KARAOKE_FLAG_REGEX = Regex("\\b(?:karaoke|off\\s*vocal|backing\\s*track|minus\\s*one|instrumental\\s*ver(?:sion)?)\\b", RegexOption.IGNORE_CASE)
     private val TRIBUTE_FLAG_REGEX = Regex("\\b(?:tribute|in\\s*the\\s*style\\s*of|made\\s*famous\\s*by|music\\s*box|lullaby|ringtone|8[-\\s]?bit|chiptune|piano\\s*cover|guitar\\s*cover|violin\\s*cover|cover\\s*by)\\b", RegexOption.IGNORE_CASE)
-    private val INSTRUMENTAL_FLAG_REGEX = Regex("[(\\[【\\-–—]\\s*(?:instrumental|inst\\.?)(?:\\s*ver(?:sion)?)?\\s*[)\\]】]?|\\binstrumental\\s*(?:ver(?:sion)?|mix)\\b", RegexOption.IGNORE_CASE)
+    private val INSTRUMENTAL_FLAG_REGEX = Regex("[(\\[【\\-–—]\\s*(?:instrumental|inst\\b\\.?)(?:\\s*ver(?:sion)?)?\\s*[)\\]】]?|\\binstrumental\\s*(?:ver(?:sion)?|mix)\\b", RegexOption.IGNORE_CASE)
     private val COVER_FLAG_REGEX = Regex("[(\\[【]\\s*[^)\\]】]*\\bcover\\b[^)\\]】]*[)\\]】]|\\bcover\\s+ver(?:sion)?\\b|歌ってみた", RegexOption.IGNORE_CASE)
     private val LIVE_FLAG_REGEX = Regex("[(\\[【]\\s*live(?:\\b[^)\\]】]*)?[)\\]】]|[-–—]\\s*live\\b|\\blive\\s+(?:at|from|in|session|performance|version|ver\\.?)\\b|\\bmtv\\s+unplugged\\b", RegexOption.IGNORE_CASE)
     private val REMIX_FLAG_REGEX = Regex("\\b(?:remix|bootleg|mashup|vip\\s*mix|club\\s*mix)\\b", RegexOption.IGNORE_CASE)
@@ -392,7 +392,7 @@ object MetadataFetcher {
         }
 
         // Giữ nguyên tên genre hợp lệ chưa có trong map (vd: "Bossa Nova", "Shoegaze", "Eurobeat")
-        val candidate = parts.firstOrNull() ?: return null
+        val candidate = parts.firstOrNull { it.lowercase(Locale.ROOT) !in IGNORED_GENRES } ?: return null
         if (candidate.length !in 2..24) return null
         val candLow = candidate.lowercase(Locale.ROOT)
         if (candLow in IGNORED_GENRES) return null
@@ -502,7 +502,11 @@ object MetadataFetcher {
                     targetDurationMs = track.durationMs
                 )
             }
-            .sortedByDescending { it.candidate.score }
+            .sortedWith(
+                compareByDescending<EvaluatedCandidate> { it.candidate.score }
+                    .thenByDescending { it.hit.genre != null }
+                    .thenByDescending { it.hit.artworkUrl != null }
+            )
             .distinctBy {
                 val nTitle = normalizeText(stripBaseTitle(it.candidate.title))
                 val nArtist = normalizeText(it.candidate.artist)
@@ -638,7 +642,11 @@ object MetadataFetcher {
 
             val evaluated = hits
                 .map { evaluateCandidate(it, parsed, customQuery = null, targetDurationMs = track.durationMs) }
-                .sortedByDescending { it.candidate.score }
+                .sortedWith(
+                    compareByDescending<EvaluatedCandidate> { it.candidate.score }
+                        .thenByDescending { it.hit.genre != null }
+                        .thenByDescending { it.hit.artworkUrl != null }
+                )
 
             val bestAuto = evaluated.firstOrNull { eval ->
                 passesAutoGate(
@@ -816,7 +824,7 @@ object MetadataFetcher {
             }
             else -> {
                 finalTitle = parsedFromTitle.title.ifBlank { rawTitle }
-                finalArtist = authorClean.ifBlank { track.artist }
+                finalArtist = track.artist
             }
         }
 
@@ -904,7 +912,11 @@ object MetadataFetcher {
 
         val best = hits
             .map { evaluateCandidate(it, parsed, customQuery = null, targetDurationMs = targetDurationMs) }
-            .sortedByDescending { it.candidate.score }
+            .sortedWith(
+                compareByDescending<EvaluatedCandidate> { it.candidate.score }
+                    .thenByDescending { it.hit.genre != null }
+                    .thenByDescending { it.hit.artworkUrl != null }
+            )
             .firstOrNull { eval ->
                 passesAutoGate(
                     eval = eval,
@@ -1180,9 +1192,14 @@ object MetadataFetcher {
 
         val effectiveTitleSim = if (customQuery != null) max(titleSim, combinedSim) else titleSim
 
+        val expectedFlags = if (customQuery != null) {
+            parsed.versionFlags + extractVersionFlags(customQuery)
+        } else {
+            parsed.versionFlags
+        }
         val hitFlags = extractVersionFlags(hit.title)
-        val unexpectedHardBad = hitFlags.intersect(HARD_BAD_FLAGS).filter { it !in parsed.versionFlags }
-        val unexpectedVersion = hitFlags.intersect(VERSION_SENSITIVE_FLAGS).filter { it !in parsed.versionFlags }
+        val unexpectedHardBad = hitFlags.intersect(HARD_BAD_FLAGS).filter { it !in expectedFlags }
+        val unexpectedVersion = hitFlags.intersect(VERSION_SENSITIVE_FLAGS).filter { it !in expectedFlags }
         val hasHardBadVersion = unexpectedHardBad.isNotEmpty()
         val hasVersionMismatch = unexpectedVersion.isNotEmpty()
 
